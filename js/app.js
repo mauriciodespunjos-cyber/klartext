@@ -752,10 +752,12 @@ function openSettings() {
 function drawSettings() {
   const b = $('#setBody'); if (!b) return;
   b.innerHTML = `
-    <div class="card"><h3>Añadir una clave</h3>
-      <p class="muted small" style="margin:0 0 8px">Pega una o varias claves a la vez (una por línea): la app reconoce de qué servicio es cada una y la prueba. Solo hace falta hacerlo una vez; quedan guardadas en este teléfono.</p>
+    <div class="card">${hasLlm()
+      ? `<h3 class="good">✓ Tus claves ya están instaladas</h3><p class="muted small" style="margin:0">No tienes que pegar nada. Abajo ves cada servicio y si funciona.</p><details style="margin-top:10px"><summary class="small">Añadir otra clave (opcional)</summary>`
+      : `<h3>Añadir una clave</h3>`}
+      <p class="muted small" style="margin:8px 0">Pega una o varias claves a la vez (una por línea): la app reconoce de qué servicio es cada una y la prueba. Solo hace falta hacerlo una vez; quedan guardadas en este teléfono.</p>
       <textarea id="newKey" class="field-in keys" rows="4" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="Pega aquí tus claves"></textarea>
-      <button class="btn" id="addKey" style="margin-top:10px">Añadir y probar</button>
+      <button class="btn" id="addKey" style="margin-top:10px">Añadir y probar</button>${hasLlm() ? '</details>' : ''}
       <p id="addMsg" class="small" style="margin:8px 0 0" role="status"></p></div>
 
     <div class="card"><h3>IA del tutor</h3>
@@ -874,13 +876,18 @@ async function setupFromLink() {
   let data;
   try { data = JSON.parse(decodeURIComponent(escape(atob(h.slice(7).replace(/-/g, '+').replace(/_/g, '/'))))); } catch (e) { toast('El enlace de configuración no es válido.'); return; }
   const keys = (data.k || []).filter(Boolean);
-  toast(`Instalando ${keys.length} claves…`, 4000);
-  const lines = [];
-  for (const k of keys) { const m = await addOneKey(k, true); lines.push(m.textContent); }
+  // Primero se guardan todas (instantáneo); las pruebas de velocidad van después, sin bloquear.
+  const known = keys.filter(k => detectKeyType(k));
+  for (const k of known) {
+    const type = detectKeyType(k);
+    if ((LLM_ONLY.includes(type) || type === 'gemini') && !settings.llmProviders.some(p => p.key === k)) settings.llmProviders.push(newLlmProvider(type, k));
+    if (!LLM_ONLY.includes(type) && !settings.ttsProviders.some(p => p.key === k)) { const p = newProvider(type); p.key = k; settings.ttsProviders.push(p); }
+  }
   if (data.cf) settings.llmProviders.filter(p => p.type === 'cloudflare').forEach(p => { p.accountId = data.cf; });
   saveSettings();
-  tab = 'me'; render(); openSettings();
-  const m = $('#addMsg'); if (m) { m.className = 'small'; m.innerHTML = lines.map(esc).join('<br>'); }
+  closeScreen(); render();
+  toast(`✓ ${known.length} claves instaladas. Ya puedes empezar.`, 5000);
+  settings.llmProviders.filter(p => p.enabled && p.key && p.type !== 'cloudflare').forEach(p => testLlm(p).then(() => { saveSettings(); drawSettings(); }).catch(() => {}));
 }
 
 /* ============ ARRANQUE ============ */
