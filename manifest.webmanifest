@@ -3,11 +3,12 @@
   "short_name": "Klartext",
   "description": "Aprende alemán hablando con un tutor IA.",
   "lang": "es",
+  "id": "./",
   "start_url": "./",
   "scope": "./",
   "display": "standalone",
   "orientation": "portrait",
-  "background_color": "#EDF0F4",
+  "background_color": "#F5F3EF",
   "theme_color": "#2448C8",
   "icons": [
     { "src": "icons/icon-192.png", "sizes": "192x192", "type": "image/png" },

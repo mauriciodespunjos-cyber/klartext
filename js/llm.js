@@ -188,11 +188,13 @@ async function run(o) {
   if (!settings.llmProviders.length) throw new TutorError('no_key');
   const list = usable();
   if (!list.length) throw new TutorError('all_keys_exhausted');
-  let lastErr = null, retried = false, anyTimeout = false;
+  let lastErr = null, retried = false, anyTimeout = false, off = 0, offFor = null;
   for (let i = 0; i < list.length; i++) {
     const p = list[i], s = st(p);
     const models = LLM_TYPES[p.type].models;
-    const model = models[s.model || 0] || models[0];
+    if (offFor !== p) { off = 0; offFor = p; }
+    // Con 'off' > 0 se prueba otro modelo del mismo servicio (cada modelo de Gemini tiene su propio cupo).
+    const model = models[((s.model || 0) + off) % models.length] || models[0];
     const ac = new AbortController();
     const onOuter = () => ac.abort();
     if (o.signal) o.signal.addEventListener('abort', onOuter, { once: true });
@@ -215,6 +217,7 @@ async function run(o) {
       }
       const kind = e instanceof ProvError ? e.kind : 'transient';
       if (kind === 'model' && (s.model || 0) < models.length - 1) { s.model = (s.model || 0) + 1; saveState(); i--; continue; }
+      if ((kind === 'rate' || kind === 'transient') && off < models.length - 1) { off++; i--; continue; }
       mark(p, kind === 'model' ? 'config' : kind, e.detail);
     } finally {
       clearTimeout(t1); clearTimeout(t2);

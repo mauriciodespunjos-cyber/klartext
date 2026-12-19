@@ -4,7 +4,8 @@ App web instalable (PWA) para aprender alemán hablando con un tutor IA. Pensada
 
 ## Qué hace
 
-- **Lecciones guiadas, role-plays y charla libre** con cuatro tutores (Lena, Jonas, Frau Albers, Mehmet).
+- **Tres niveles: B1, B2 y C1**, cada uno con una ruta de 8 semanas (vocabulario, conversación, role-play y gramática), con cuatro tutores (Lena, Jonas, Frau Albers, Mehmet).
+- **Botón «Instalar en Android»** en Perfil para tener la app con icono propio y a pantalla completa.
 - **Respuestas en streaming**: el texto del tutor aparece palabra a palabra y la voz empieza con la primera frase.
 - **Corrección en paralelo**: la revisión de tu frase llega aparte y no frena la conversación.
 - **Modo llamada manos libres**: el tutor habla, se abre el micrófono, detecta el silencio y envía. Con volumen propio (hasta 150 %), repetir, más despacio, pausa y botón Deshacer.

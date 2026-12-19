@@ -6,7 +6,7 @@ const SETTINGS_KEY = 'klartext.settings.v1';
 const PREP_KEY = 'klartext.prep.v1';
 
 export const DEF = {
-  onboarded: false, goal: 'viajes', level: 'A1', daily: 10, interests: [], tutor: 'lena',
+  onboarded: false, goal: 'viajes', level: 'B1', daily: 10, interests: [], tutor: 'lena',
   done: {}, words: [], streak: 0, lastDay: null, todayDay: null, todayCount: 0, xp: 0, minutes: 0, voice: true,
 };
 

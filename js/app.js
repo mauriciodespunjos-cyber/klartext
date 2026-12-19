@@ -1,5 +1,5 @@
 // Klartext: app principal (rutas, lecciones, chat, modo llamada, ajustes).
-import { TUTORS, GOALS, TYPE_LABEL, LEVELS, DAILY, INTERESTS, SCENARIOS } from './data.js';
+import { TUTORS, GOALS, TYPE_LABEL, LEVELS, CURRICULUM, DAILY, INTERESTS, SCENARIOS } from './data.js';
 import { S, save, resetState, replaceState, settings, saveSettings, today, yesterday, addDays, streakNow, todayCount, dailyTarget, prepKey, getPrep, putPrep, diag, logDiag } from './store.js';
 import { streamText, askJSON, errorText, warmUp, llmStatus, resetLlmStatus, hasLlm, LLM_TYPES, newLlmProvider, testLlm } from './llm.js';
 import { PROVIDER_TYPES, newProvider, providerStatus, resetProvider, testProvider, createSpeaker, sayText, prefetch, hasNaturalVoice, detectKeyType, findAzureRegion, probeUnknownKey } from './tts.js';
@@ -8,6 +8,8 @@ import { listen, stopListening, sttSupported, isListening } from './stt.js';
 import { $, esc, toast, confirmDialog, ICON, avatar, wordify } from './ui.js';
 
 let st = S; // referencia viva al estado (se reemplaza al borrar el progreso)
+// Niveles disponibles: B1, B2 y C1. Quien venía de A1/A2 empieza en B1.
+if (!CURRICULUM[st.level]) { st.level = 'B1'; save(); }
 const tutor = () => TUTORS[st.tutor] || TUTORS.lena;
 const app = $('#app');
 
@@ -90,31 +92,43 @@ function keysBanner() {
 }
 function bindKeysBanner() { const g = $('#goKeys'); if (g) g.onclick = openSettings; }
 
-function lessonsFlat() {
-  const g = GOALS[st.goal]; const out = [];
-  g.units.forEach(([ut, ls], ui) => ls.forEach(([t, ty], li) => out.push({ id: `${st.goal}-${ui}-${li}`, title: t, type: ty, unit: ut, ui, li })));
+function lessonsFlat(level = st.level) {
+  const out = [];
+  (CURRICULUM[level] || CURRICULUM.B1).forEach(([ut, ls], ui) => ls.forEach(([t, ty], li) => out.push({ id: `${level}-${ui}-${li}`, title: t, type: ty, unit: ut, ui, li })));
   return out;
 }
+const TYPE_EM = { vocab: '📚', talk: '💬', role: '🎭', grammar: '🧩', free: '☕' };
 function renderPath() {
-  const g = GOALS[st.goal], all = lessonsFlat(), t = tutor();
+  const g = GOALS[st.goal], all = lessonsFlat(), t = tutor(), units = CURRICULUM[st.level];
   const next = all.find(l => !st.done[l.id]);
   const doneN = all.filter(l => st.done[l.id]).length;
   const tc = todayCount(), tg = dailyTarget();
+  const curWeek = next ? next.ui : units.length - 1;
+  const lvlInfo = LEVELS.find(x => x[0] === st.level);
   $('#main').innerHTML = `
-    <div class="top"><div><h1>Hallo!</h1><div class="muted small">${g.em} ${g.label} · Nivel ${st.level}</div></div>
+    <div class="top"><div><p class="eyebrow">Guten Tag</p><h1>Hallo!</h1></div>
       <div class="stat" title="Racha de días">🔥 ${streakNow()}</div></div>
     ${keysBanner()}
-    ${next ? `<div class="next">${avatar(t, 64)}<div style="flex:1"><p>Siguiente lección · ${TYPE_LABEL[next.type]}</p><h2>${esc(next.title)}</h2><p>con ${t.name}</p><button class="btn" data-open="${next.id}">Empezar</button></div></div>`
-      : `<div class="next"><div><h2>¡Ruta completada!</h2><p>Has terminado las ${all.length} lecciones. Prueba otro nivel o meta en tu perfil, o sigue en Práctica.</p></div></div>`}
-    <div class="daily"><span>Meta de hoy</span><div class="bar"><i style="width:${Math.min(100, tc / tg * 100)}%"></i></div><b>${Math.min(tc, tg)}/${tg}</b></div>
-    <p class="muted small" style="margin:-14px 0 20px">${doneN} de ${all.length} lecciones completadas. Puedes saltar a cualquier lección.</p>
-    ${g.units.map(([ut, ls], ui) => `<section class="unit"><div class="unit-h"><small>Unidad ${ui + 1}</small><h3>${esc(ut)}</h3></div><div class="lessons">
+    ${installEvt ? installCard() : ''}
+    <div class="seg" role="tablist" aria-label="Nivel">${LEVELS.map(([k, n]) => `<button role="tab" class="seg-b" data-lvl="${k}" aria-selected="${st.level === k}"><b>${k}</b><span>${n}</span></button>`).join('')}</div>
+    ${next ? `<div class="next">${avatar(t, 60)}<div style="flex:1;min-width:0"><p>Semana ${next.ui + 1} · ${TYPE_LABEL[next.type]}</p><h2>${esc(next.title)}</h2><button class="btn" data-open="${next.id}">Empezar con ${t.name}</button></div></div>`
+      : `<div class="next"><div><h2>¡Nivel ${st.level} completado!</h2><p>Terminaste las ${all.length} lecciones. Pasa al siguiente nivel o sigue en Práctica.</p></div></div>`}
+    <div class="stats2">
+      <div class="daily"><span>Hoy</span><div class="bar"><i style="width:${Math.min(100, tc / tg * 100)}%"></i></div><b>${Math.min(tc, tg)}/${tg}</b></div>
+      <div class="daily"><span>${st.level}</span><div class="bar"><i style="width:${doneN / all.length * 100}%"></i></div><b>${doneN}/${all.length}</b></div>
+    </div>
+    <p class="muted small path-note">${esc(lvlInfo ? lvlInfo[2] : '')}. Ruta de ${units.length} semanas con ejemplos de ${g.em} ${esc(g.label)}. Puedes abrir cualquier lección.</p>
+    ${units.map(([ut, ls], ui) => {
+      const ud = ls.filter((_, li) => st.done[`${st.level}-${ui}-${li}`]).length;
+      return `<details class="unit" ${ui === curWeek ? 'open' : ''}><summary class="unit-h"><span class="wk ${ud === ls.length ? 'full' : ''}">${ud === ls.length ? '✓' : ui + 1}</span><span class="unit-t"><small>Semana ${ui + 1} · ${ud}/${ls.length}</small><b>${esc(ut)}</b></span><span class="chev" aria-hidden="true">›</span></summary><div class="lessons">
       ${ls.map(([lt, ty], li) => {
-        const id = `${st.goal}-${ui}-${li}`, d = st.done[id], cur = next && next.id === id;
-        return `<button class="lesson ${d ? 'done' : ''} ${cur ? 'cur' : ''}" data-open="${id}"><span class="dot">${d ? '✓' : li + 1}</span><span><b>${esc(lt)}</b><span class="ty">${TYPE_LABEL[ty]}${d ? ` · ${d.score}%` : ''}</span></span><span class="go">›</span></button>`;
+        const id = `${st.level}-${ui}-${li}`, d = st.done[id], cur = next && next.id === id;
+        return `<button class="lesson ${d ? 'done' : ''} ${cur ? 'cur' : ''}" data-open="${id}"><span class="dot">${d ? '✓' : TYPE_EM[ty]}</span><span class="lt"><b>${esc(lt)}</b><span class="ty">${TYPE_LABEL[ty]}${d ? ` · ${d.score}%` : ''}</span></span><span class="go">›</span></button>`;
       }).join('')}
-    </div></section>`).join('')}`;
-  bindKeysBanner();
+    </div></details>`;
+    }).join('')}`;
+  bindKeysBanner(); bindInstall();
+  $('#main').querySelectorAll('[data-lvl]').forEach(b => b.onclick = () => { if (st.level === b.dataset.lvl) return; st.level = b.dataset.lvl; save(); renderPath(); $('#main').scrollTop = 0; });
   $('#main').querySelectorAll('[data-open]').forEach(b => b.onclick = () => { const l = all.find(x => x.id === b.dataset.open); openLesson({ ...l, goalLabel: g.label }); });
   // Prepara en segundo plano la apertura de la siguiente lección, para que abrirla sea instantáneo.
   if (next && hasLlm() && !getPrep(prepKey(next))) setTimeout(() => loadOpening({ ...next }, null).catch(() => {}), 1500);
@@ -155,7 +169,7 @@ const S_DETAILS = {
 function lessonContext(l) {
   const t = tutor();
   return `Alumno hispanohablante de nivel ${st.level} (MCER). Meta: ${GOALS[st.goal].label}. Intereses: ${st.interests.join(', ') || 'generales'}.
-Lección: "${l.title}". Tipo: ${l.type} (${TYPE_LABEL[l.type]}).${l.topic ? ` Situación: ${l.topic}.` : ''}
+Lección: "${l.title}"${l.unit ? ` (semana ${l.ui + 1}: ${l.unit})` : ''}. Tipo: ${l.type} (${TYPE_LABEL[l.type]}).${l.topic ? ` Situación: ${l.topic}.` : ''}
 Tutor: ${t.name}, de ${t.city}, personalidad: ${t.persona}.`;
 }
 // Parte rápida: objetivo y primer mensaje del tutor. Con esto ya se puede empezar a hablar.
@@ -255,7 +269,7 @@ function renderIntro() {
 
 /* ============ CHAT ============ */
 let chat = null;
-const target = () => ({ A1: 6, A2: 7, B1: 8, B2: 9 }[st.level] || 7);
+const target = () => ({ B1: 8, B2: 9, C1: 10 }[st.level] || 8);
 
 function startChat(callMode) {
   unlockAudio();
@@ -275,7 +289,7 @@ function startChat(callMode) {
     <div class="tools"><button class="mini" id="hintBtn">💡 Pista</button><button class="mini" id="helpBtn">🆘 No sé qué decir</button><button class="mini" id="endBtn" style="margin-left:auto">Terminar</button></div>
     <div id="listenBox"></div>
     <div class="composer"><button class="mic" id="mic" aria-label="Responder con la voz">${ICON.mic}</button>
-      <textarea id="inp" rows="1" placeholder="Schreib oder sprich auf Deutsch…" aria-label="Tu respuesta"></textarea>
+      <textarea id="inp" rows="1" placeholder="Auf Deutsch…" aria-label="Tu respuesta"></textarea>
       <button class="send" id="send" aria-label="Enviar" disabled>${ICON.send}</button></div>`);
   chat = newChat;
   $('#xChat').onclick = async () => {
@@ -340,7 +354,7 @@ function drawChat(full = false) {
 }
 function rules() {
   const t = tutor(), p = lesson.prep, l = lesson;
-  const lvl = { A1: 'frases muy cortas (3-8 palabras), presente, vocabulario básico', A2: 'frases simples y cortas, presente y Perfekt', B1: 'alemán natural y claro de nivel B1', B2: 'alemán natural y fluido de nivel B2, con expresiones idiomáticas' }[st.level];
+  const lvl = { A1: 'frases muy cortas (3-8 palabras), presente, vocabulario básico', A2: 'frases simples y cortas, presente y Perfekt', B1: 'alemán natural y claro de nivel B1', B2: 'alemán natural y fluido de nivel B2, con expresiones idiomáticas', C1: 'alemán rico y preciso de nivel C1: registro adecuado, matices, expresiones idiomáticas y estructuras complejas' }[st.level] || 'alemán natural de nivel B1';
   return `Eres ${t.name}, tutor/a de alemán de ${t.city}. Personalidad: ${t.persona}. Das una clase de conversación a un hispanohablante de nivel ${st.level}.
 Lección: "${l.title}" (${TYPE_LABEL[l.type]}). Objetivo: ${p.objective_es}
 ${p.scene_es ? `Role-play: ${p.scene_es}. Mantente en tu papel.` : ''}
@@ -500,6 +514,7 @@ function micTap() {
 const call = { active: false, paused: false, status: 'idle', rejects: 0, undoTimer: null };
 function openCall(fromStart = false) {
   if (!chat) return;
+  if ($('#call')) { restoreCall(); return; }
   if (!sttSupported) { toast('El modo llamada necesita reconocimiento de voz (Chrome en Android).', 4000); return; }
   unlockAudio();
   call.active = true; call.paused = false; call.rejects = 0;
@@ -515,6 +530,7 @@ function openCall(fromStart = false) {
       <button class="cbtn" id="cSlow" aria-label="Más despacio" aria-pressed="${settings.rate < 1}">${ICON.slow}<span>Despacio</span></button>
       <button class="cbtn" id="cPause" aria-label="Pausa">${ICON.pause}<span>Pausa</span></button>
       <button class="cbtn" id="cHelp" aria-label="Ayuda">🆘<span>Ayuda</span></button>
+      <button class="cbtn" id="cChat" aria-label="Ver el chat">${ICON.chat}<span>Chat</span></button>
     </div>
     <button class="btn yellow" id="callFin" hidden style="margin:0 0 10px">Ver resultados</button>
     <button class="hang" id="cHang" aria-label="Colgar">${ICON.phone}</button>`;
@@ -527,6 +543,7 @@ function openCall(fromStart = false) {
   $('#callFin').onclick = finishLesson;
   $('#callFin').hidden = !chat.done;
   $('#cHang').onclick = closeCall;
+  $('#cChat').onclick = minimizeCall;
   if (fromStart) {
     setCallText(chat.lastTutor);
     setCallStatus('speaking');
@@ -537,6 +554,27 @@ function closeCall() {
   call.active = false; clearTimeout(call.undoTimer);
   stopListening();
   const el = $('#call'); if (el) el.remove();
+  const pill = $('#callPill'); if (pill) pill.remove();
+}
+// Ver el chat sin colgar: la llamada sigue y una barra arriba permite volver.
+// En el chat se puede tocar cualquier palabra del tutor para ver qué significa.
+function minimizeCall() {
+  const el = $('#call'); if (!el) return;
+  el.hidden = true;
+  let pill = $('#callPill');
+  if (!pill) {
+    pill = document.createElement('button');
+    pill.id = 'callPill'; pill.className = 'call-pill';
+    pill.innerHTML = `<span class="live" aria-hidden="true"></span><span>En llamada con ${esc(tutor().name)} · toca una palabra para ver su significado</span><b>Volver</b>`;
+    pill.onclick = restoreCall;
+    $('#screen .screen-in').prepend(pill);
+  }
+  drawChat();
+  const box = $('#msgs'); if (box) box.scrollTop = box.scrollHeight;
+}
+function restoreCall() {
+  const el = $('#call'); if (el) el.hidden = false;
+  const pill = $('#callPill'); if (pill) pill.remove();
 }
 function togglePause() {
   call.paused = !call.paused;
@@ -693,8 +731,9 @@ function renderMe() {
   const opt = (arr, cur) => arr.map(([v, l]) => `<option value="${v}" ${String(v) === String(cur) ? 'selected' : ''}>${esc(l)}</option>`).join('');
   $('#main').innerHTML = `<div class="top"><h1>Perfil</h1></div>
     <div class="sum-grid"><div><b>🔥 ${streakNow()}</b><span>racha</span></div><div><b>${st.xp}</b><span>XP total</span></div><div><b>${st.minutes}′</b><span>hablando</span></div></div>
+    ${installCard()}
     <button class="btn yellow" id="openSet" style="margin-bottom:14px">🔑 Voces y APIs</button>
-    <div class="card"><h3>Tu progreso</h3><div class="daily" style="margin:0;border:0;padding:0"><span>${GOALS[st.goal].label}</span><div class="bar"><i style="width:${doneN / all.length * 100}%"></i></div><b>${doneN}/${all.length}</b></div></div>
+    <div class="card"><h3>Tu progreso</h3><div class="daily" style="margin:0;border:0;padding:0"><span>Nivel ${st.level}</span><div class="bar"><i style="width:${doneN / all.length * 100}%"></i></div><b>${doneN}/${all.length}</b></div></div>
     <div class="card"><h3>Ajustes de aprendizaje</h3>
       <div class="field"><label for="sGoal">Meta</label><select id="sGoal">${opt(Object.entries(GOALS).map(([k, g]) => [k, g.label]), st.goal)}</select></div>
       <div class="field"><label for="sLevel">Nivel</label><select id="sLevel">${opt(LEVELS.map(([k, n]) => [k, `${k} ${n}`]), st.level)}</select></div>
@@ -709,7 +748,7 @@ function renderMe() {
     <div class="card"><h3>Copia de seguridad</h3><p class="muted small" style="margin:0 0 10px">Copia tu progreso para llevarlo a otro teléfono, o pega una copia para recuperarlo.</p>
       <div class="row2" style="margin:0"><button class="btn ghost" id="bkCopy">Copiar progreso</button><button class="btn ghost" id="bkPaste">Pegar progreso</button></div></div>
     <button class="btn ghost" id="reset" style="color:var(--red)">Borrar todo mi progreso</button>`;
-  $('#openSet').onclick = openSettings;
+  $('#openSet').onclick = openSettings; bindInstall();
   $('#sGoal').onchange = e => { st.goal = e.target.value; save(); toast('Meta actualizada'); };
   $('#sLevel').onchange = e => { st.level = e.target.value; save(); toast('Nivel actualizado'); };
   $('#sTutor').onchange = e => { st.tutor = e.target.value; save(); speak('Hallo! Ich bin ' + tutor().name + '.', true); };
@@ -896,9 +935,30 @@ async function setupFromLink() {
   if (data.cf) settings.llmProviders.filter(p => p.type === 'cloudflare').forEach(p => { p.accountId = data.cf; });
   saveSettings();
   closeScreen(); render();
-  toast(`✓ ${known.length} claves instaladas. Ya puedes empezar.`, 5000);
+  toast(`✓ ${known.length === 1 ? 'Clave instalada' : known.length + ' claves instaladas'}. Ya puedes empezar.`, 5000);
   settings.llmProviders.filter(p => p.enabled && p.key && p.type !== 'cloudflare').forEach(p => testLlm(p).then(() => { saveSettings(); drawSettings(); }).catch(() => {}));
 }
+
+/* ============ INSTALAR EN ANDROID ============ */
+// Chrome ofrece instalar la app (icono propio, pantalla completa, sin barra del navegador).
+let installEvt = null;
+const isInstalled = () => matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
+window.addEventListener('beforeinstallprompt', e => { e.preventDefault(); installEvt = e; if (tab === 'path' || tab === 'me') render(); });
+window.addEventListener('appinstalled', () => { installEvt = null; toast('✓ Klartext instalada. Ábrela desde tu pantalla de inicio.', 5000); render(); });
+function installCard() {
+  if (isInstalled()) return '';
+  return `<button class="install" id="installBtn"><span class="ic">📲</span><span><b>Instalar en Android</b><span>Icono en tu pantalla de inicio, a pantalla completa</span></span><span class="go">›</span></button>`;
+}
+async function doInstall() {
+  if (installEvt) {
+    installEvt.prompt();
+    const r = await installEvt.userChoice.catch(() => null);
+    if (r && r.outcome === 'accepted') installEvt = null;
+    return;
+  }
+  confirmDialog({ title: 'Instalar Klartext', text: 'En Chrome toca el menú ⋮ (arriba a la derecha) y elige «Instalar aplicación» o «Añadir a pantalla de inicio». Después la abres desde el icono, como cualquier app.', ok: 'Entendido', cancel: null });
+}
+function bindInstall() { const b = $('#installBtn'); if (b) b.onclick = doInstall; }
 
 /* ============ ARRANQUE ============ */
 warmUp();

@@ -17,12 +17,12 @@ export function confirmDialog({ title, text = '', ok = 'Aceptar', cancel = 'Canc
     bg.innerHTML = `<div class="sheet" role="dialog" aria-modal="true" aria-label="${esc(title)}">
       <h3>${esc(title)}</h3>${text ? `<p class="muted" style="margin:0 0 16px">${esc(text)}</p>` : ''}
       <button class="btn ${danger ? 'danger' : ''}" data-ok>${esc(ok)}</button>
-      <button class="btn ghost" data-no style="margin-top:8px">${esc(cancel)}</button></div>`;
+      ${cancel ? `<button class="btn ghost" data-no style="margin-top:8px">${esc(cancel)}</button>` : ''}</div>`;
     const close = v => { bg.remove(); document.removeEventListener('keydown', onKey); resolve(v); };
     const onKey = e => { if (e.key === 'Escape') close(false); };
     bg.addEventListener('click', e => { if (e.target === bg) close(false); });
     bg.querySelector('[data-ok]').addEventListener('click', () => close(true));
-    bg.querySelector('[data-no]').addEventListener('click', () => close(false));
+    bg.querySelector('[data-no]')?.addEventListener('click', () => close(false));
     document.addEventListener('keydown', onKey);
     document.body.appendChild(bg);
     bg.querySelector('[data-ok]').focus();

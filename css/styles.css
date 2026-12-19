@@ -1,17 +1,22 @@
 [hidden]{display:none !important}
 :root{
-  --bg:#EDF0F4; --surface:#FFFFFF; --surface2:#F6F8FB; --ink:#141C2E; --muted:#5B6478; --line:#D5DBE5;
-  --blue:#2448C8; --blue-ink:#FFFFFF; --blue-soft:#DCE4FB; --yellow:#F5C518; --red:#D23F31; --red-soft:#FBE3E0;
-  --green:#1E8A5A; --green-soft:#DDF3E8; --amber:#B7791F; --amber-soft:#FBF0D9;
+  --bg:#F5F3EF; --surface:#FFFFFF; --surface2:#F0EDE7; --ink:#1B2030; --muted:#686E7D; --line:#E5E1D9;
+  --blue:#2F47C9; --blue-ink:#FFFFFF; --blue-soft:#E6EAFB; --yellow:#F2C230; --red:#D9483B; --red-soft:#FBE6E2;
+  --green:#1F8A5B; --green-soft:#E0F2E8; --amber:#A86B12; --amber-soft:#FAF0DC;
+  --shadow:0 1px 2px rgba(27,32,48,.04), 0 6px 20px rgba(27,32,48,.06);
+  --shadow-lg:0 10px 30px rgba(27,32,48,.12);
+  --hero:linear-gradient(140deg,#2F47C9 0%,#4B3FC4 55%,#6A3FB8 100%);
   --display:"Bricolage Grotesque", "Avenir Next", "Segoe UI", system-ui, sans-serif;
   --body:"Atkinson Hyperlegible", "Segoe UI", system-ui, -apple-system, sans-serif;
   color-scheme: light dark;
 }
 @media (prefers-color-scheme: dark){
   :root{
-    --bg:#0F1522; --surface:#182033; --surface2:#1D2740; --ink:#E9EDF5; --muted:#98A2B8; --line:#2A3550;
-    --blue:#7C98FF; --blue-ink:#0F1522; --blue-soft:#1F2C52; --red:#FF7A6B; --red-soft:#3A1F22;
-    --green:#4CC38A; --green-soft:#16332A; --amber:#F2B45A; --amber-soft:#3A2E17;
+    --bg:#10131B; --surface:#191E2A; --surface2:#222838; --ink:#ECEEF3; --muted:#9AA1B2; --line:#2A3142;
+    --blue:#8EA2FF; --blue-ink:#10131B; --blue-soft:#1E2747; --red:#FF8073; --red-soft:#3A2023;
+    --green:#55C891; --green-soft:#16332A; --amber:#F0B65C; --amber-soft:#3A2E17;
+    --shadow:0 1px 2px rgba(0,0,0,.3), 0 6px 20px rgba(0,0,0,.25); --shadow-lg:0 10px 30px rgba(0,0,0,.45);
+    --hero:linear-gradient(140deg,#2B3C9E 0%,#3D3399 55%,#55318F 100%);
   }
 }
 html{height:100%}
@@ -254,3 +259,88 @@ details.card summary{cursor:pointer; min-height:28px}
 .spinner.inline{display:inline-block; width:14px; height:14px; border-width:2px; margin:0 6px -2px 0}
 @keyframes spin{to{transform:rotate(360deg)}}
 .loading{text-align:center; padding:60px 20px; color:var(--muted)}
+
+/* ============ Rediseño: más aire, menos bordes, sombras suaves ============ */
+main{padding:22px 18px 112px}
+.eyebrow{margin:0 0 2px; font-size:13px; letter-spacing:.08em; text-transform:uppercase; color:var(--muted); font-weight:700}
+.top h1{font-size:32px; letter-spacing:-.02em}
+.stat{border:0; box-shadow:var(--shadow)}
+.card,.lesson,.daily,.sc,.sum-grid div,.choice,.chip,.flash{border-color:transparent; box-shadow:var(--shadow)}
+.card{border-radius:20px; padding:18px}
+.choice[aria-pressed="true"],.chip[aria-pressed="true"]{border-color:var(--blue)}
+.btn{border-radius:16px; transition:transform .12s, filter .12s}
+.btn:active,.lesson:active,.sc:active,.cbtn:active,.seg-b:active{transform:scale(.98)}
+.tabs{background:color-mix(in srgb, var(--surface) 88%, transparent); backdrop-filter:saturate(1.4) blur(14px); -webkit-backdrop-filter:saturate(1.4) blur(14px); border-top:1px solid var(--line)}
+.tab[aria-current="page"] svg{background:var(--blue-soft); border-radius:12px; padding:3px 14px; width:52px; height:30px}
+.tab{gap:3px}
+
+/* selector de nivel */
+.seg{display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:6px; background:var(--surface2); padding:5px; border-radius:18px; margin-bottom:16px}
+.seg-b{border:0; background:transparent; border-radius:14px; padding:8px 4px; display:flex; flex-direction:column; align-items:center; line-height:1.15; color:var(--muted); min-height:52px}
+.seg-b b{font-family:var(--display); font-size:19px}
+.seg-b span{font-size:12px}
+.seg-b[aria-selected="true"]{background:var(--surface); color:var(--ink); box-shadow:var(--shadow)}
+.seg-b[aria-selected="true"] b{color:var(--blue)}
+
+/* tarjeta principal */
+.next{background:var(--hero); color:#fff; border-radius:24px; padding:20px; box-shadow:var(--shadow-lg); margin-bottom:14px; align-items:flex-start}
+.next p{opacity:.85; letter-spacing:.01em}
+.next h2{font-size:23px; margin:4px 0 12px; letter-spacing:-.01em}
+.next .btn{margin-top:0; padding:12px 18px; border-radius:14px}
+.stats2{display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1fr); gap:10px; margin-bottom:10px}
+.stats2 .daily{margin:0; padding:12px; font-size:14px; gap:8px; border-radius:16px}
+.path-note{margin:0 2px 22px; line-height:1.45}
+
+/* semanas */
+.unit{background:var(--surface); border-radius:20px; box-shadow:var(--shadow); margin-bottom:12px; overflow:hidden}
+.unit > summary{list-style:none; cursor:pointer; display:flex; align-items:center; gap:12px; padding:14px 16px; margin:0}
+.unit > summary::-webkit-details-marker{display:none}
+.wk{width:38px; height:38px; border-radius:12px; background:var(--blue-soft); color:var(--blue); display:grid; place-items:center; font-family:var(--display); font-weight:800; flex:none}
+.wk.full{background:var(--green); color:#fff}
+.unit-t{flex:1; min-width:0}
+.unit-t small{display:block; color:var(--muted); font-size:12.5px}
+.unit-t b{font-family:var(--display); font-size:17.5px; line-height:1.2}
+.chev{color:var(--muted); font-size:22px; transition:transform .2s}
+.unit[open] .chev{transform:rotate(90deg)}
+.unit .lessons{padding:0 10px 12px; gap:6px; position:relative}
+.unit .lesson{box-shadow:none; background:var(--surface2); border:1.5px solid transparent; border-radius:14px; padding:10px 12px}
+.unit .lesson.cur{border-color:var(--blue); background:var(--blue-soft)}
+.lesson .dot{border:0; background:var(--surface); font-size:17px; width:36px; height:36px}
+.lesson .lt{min-width:0}
+.lesson.done .dot{font-size:15px}
+
+/* instalar */
+.install{display:flex; align-items:center; gap:12px; width:100%; text-align:left; border:0; border-radius:18px; padding:14px 16px; margin-bottom:14px; background:var(--surface); box-shadow:var(--shadow); color:var(--ink)}
+.install .ic{font-size:26px; width:44px; height:44px; display:grid; place-items:center; background:var(--green-soft); border-radius:14px; flex:none}
+.install b{display:block; font-size:16px}
+.install span span{font-size:13px; color:var(--muted)}
+.install .go{margin-left:auto; color:var(--muted); font-size:22px}
+
+/* chat */
+.stage,.s-head,.composer,.tools,.fin-row,.s-foot{background:var(--surface)}
+.msgs{gap:14px; padding:18px 16px}
+.m{border-radius:20px; padding:12px 15px}
+.m.tut{border:0; box-shadow:var(--shadow)}
+.m.me{background:var(--hero); color:#fff}
+.w{border-bottom:1px dotted color-mix(in srgb, var(--muted) 45%, transparent)}
+.mini{border-color:transparent; background:var(--surface2)}
+.composer textarea{border-radius:22px; background:var(--surface2); border-color:transparent}
+
+/* llamada */
+.call{background:radial-gradient(120% 70% at 50% 0%, #2A3570 0%, #141A2E 60%, #0E1220 100%); color:#F2F4F8}
+.call .muted{color:rgba(242,244,248,.7)}
+.call-btns{grid-template-columns:repeat(5,minmax(0,1fr)); gap:8px; max-width:440px}
+.cbtn{background:rgba(255,255,255,.1); color:#F2F4F8; border-radius:20px; font-size:12px; padding:12px 2px; backdrop-filter:blur(8px)}
+.call-vol input{accent-color:var(--yellow)}
+.hang{box-shadow:0 8px 24px rgba(217,72,59,.45)}
+.call-pill{display:flex; align-items:center; gap:10px; width:100%; border:0; padding:10px 14px; background:#141A2E; color:#F2F4F8; font-size:13.5px; text-align:left}
+.call-pill span:nth-child(2){flex:1; min-width:0}
+.call-pill b{background:var(--green); color:#fff; border-radius:999px; padding:6px 12px; font-size:13px; flex:none}
+.call-pill .live{width:10px; height:10px; border-radius:50%; background:#4CD38A; flex:none; animation:pulse2 1.4s ease-in-out infinite}
+@keyframes pulse2{50%{opacity:.35}}
+@media (prefers-reduced-motion: reduce){.call-pill .live{animation:none}}
+
+.sheet{border-radius:26px 26px 0 0}
+.toast{border-radius:14px; box-shadow:var(--shadow-lg)}
+.notice{border-radius:16px}
+.free{border-radius:22px; box-shadow:var(--shadow)}

@@ -37,11 +37,45 @@ export const GOALS = {
 export const TYPE_LABEL = { vocab: 'Vocabulario + conversación', talk: 'Conversación guiada', role: 'Role-play', grammar: 'Gramática', free: 'Charla libre' };
 
 export const LEVELS = [
-  ['A1', 'Principiante', 'Conozco pocas palabras o nada'],
-  ['A2', 'Básico', 'Me presento y hago frases simples'],
-  ['B1', 'Intermedio', 'Me defiendo en situaciones cotidianas'],
-  ['B2', 'Intermedio alto', 'Hablo con soltura, quiero pulir'],
+  ['B1', 'Intermedio', 'Me defiendo en el día a día y quiero hablar con más soltura'],
+  ['B2', 'Intermedio alto', 'Hablo con fluidez y quiero argumentar y sonar natural'],
+  ['C1', 'Avanzado', 'Quiero precisión, registro formal y matices'],
 ];
+
+// Ruta de cada nivel: 8 semanas, 4 lecciones por semana (vocabulario, conversación, role-play y gramática).
+// La meta del alumno (viajes, trabajo, etc.) da el contexto de los ejemplos.
+export const CURRICULUM = {
+  B1: [
+    ['Mi vida y mi pasado', [['Momentos de la vida', 'vocab'], ['Contar una anécdota', 'talk'], ['Reencuentro con un viejo amigo', 'role'], ['Perfekt y Präteritum', 'grammar']]],
+    ['Vivienda y vecinos', [['El barrio y la casa', 'vocab'], ['Buscar piso', 'talk'], ['Un problema con el vecino', 'role'], ['Subordinadas: weil, dass, wenn, obwohl', 'grammar']]],
+    ['Trabajo y estudios', [['Profesiones y tareas', 'vocab'], ['Tu trabajo ideal', 'talk'], ['Entrevista de trabajo', 'role'], ['Oraciones de relativo', 'grammar']]],
+    ['Salud y bienestar', [['El cuerpo y los síntomas', 'vocab'], ['Hábitos saludables', 'talk'], ['En la consulta del médico', 'role'], ['Verbos reflexivos', 'grammar']]],
+    ['Viajes y experiencias', [['Planear un viaje', 'vocab'], ['Tu mejor viaje', 'talk'], ['Reclamar en el hotel', 'role'], ['Konjunktiv II: würde, hätte, wäre', 'grammar']]],
+    ['Compras y servicios', [['Consumo y dinero', 'vocab'], ['Comprar por internet', 'talk'], ['Devolver un producto', 'role'], ['Declinación del adjetivo', 'grammar']]],
+    ['Medios y tiempo libre', [['Series, música y redes', 'vocab'], ['Recomendar una película', 'talk'], ['Organizar un fin de semana', 'role'], ['Pasiva en presente', 'grammar']]],
+    ['Opinar y preparar el B1', [['Expresar opinión', 'vocab'], ['Ventajas y desventajas', 'talk'], ['Planificar algo juntos (examen)', 'role'], ['Conectores: deshalb, trotzdem, zu + infinitivo', 'grammar']]],
+  ],
+  B2: [
+    ['Identidad y relaciones', [['Carácter y emociones', 'vocab'], ['Amistad en la era digital', 'talk'], ['Resolver un malentendido', 'role'], ['Verbos con preposición', 'grammar']]],
+    ['Mundo laboral', [['Carrera y formación', 'vocab'], ['Teletrabajo: ¿sí o no?', 'talk'], ['Negociar un aumento', 'role'], ['Pasiva con verbos modales', 'grammar']]],
+    ['Medio ambiente', [['Clima y sostenibilidad', 'vocab'], ['¿Qué hace cada uno por el planeta?', 'talk'], ['Reunión vecinal sobre reciclaje', 'role'], ['Conectores dobles: je… desto, weder… noch', 'grammar']]],
+    ['Tecnología', [['Digitalización e IA', 'vocab'], ['Ventajas y riesgos de la IA', 'talk'], ['Soporte técnico al teléfono', 'role'], ['Konjunktiv II en pasado', 'grammar']]],
+    ['Cultura y medios', [['Prensa y noticias', 'vocab'], ['¿Se puede confiar en las noticias?', 'talk'], ['Entrevista para la radio', 'role'], ['Estilo indirecto: Konjunktiv I', 'grammar']]],
+    ['Salud y ciencia', [['Medicina y estilo de vida', 'vocab'], ['La presión del rendimiento', 'talk'], ['Pedir una segunda opinión', 'role'], ['Nominalización', 'grammar']]],
+    ['Economía y consumo', [['Finanzas personales', 'vocab'], ['Consumismo y minimalismo', 'talk'], ['Reclamación formal', 'role'], ['Infinitivas: um, ohne, anstatt zu', 'grammar']]],
+    ['Sociedad y examen B2', [['Migración e integración', 'vocab'], ['Presentar un tema (examen)', 'talk'], ['Debate: discutir y llegar a un acuerdo', 'role'], ['Participio como adjetivo', 'grammar']]],
+  ],
+  C1: [
+    ['Lengua y comunicación', [['Registro y matices', 'vocab'], ['¿Cómo cambia el idioma?', 'talk'], ['Mediar en un conflicto', 'role'], ['Partículas modales: doch, ja, halt, eben', 'grammar']]],
+    ['Liderazgo y carrera', [['Gestión y organización', 'vocab'], ['¿Qué hace un buen líder?', 'talk'], ['Dar feedback difícil a un empleado', 'role'], ['Construcciones con verbo funcional', 'grammar']]],
+    ['Ciencia e investigación', [['Vocabulario académico', 'vocab'], ['Explicar un estudio', 'talk'], ['Defender un proyecto ante un comité', 'role'], ['Estilo nominal', 'grammar']]],
+    ['Globalización', [['Comercio y política', 'vocab'], ['Ganadores y perdedores de la globalización', 'talk'], ['Negociación internacional', 'role'], ['Atributos de participio extendidos', 'grammar']]],
+    ['Arte y literatura', [['Describir e interpretar', 'vocab'], ['Una obra que te marcó', 'talk'], ['Crítica en una tertulia cultural', 'role'], ['Konjunktiv I en textos', 'grammar']]],
+    ['Ética y tecnología', [['Dilemas y valores', 'vocab'], ['Privacidad frente a seguridad', 'talk'], ['Comisión de ética', 'role'], ['Modales subjetivos: soll, will, dürfte', 'grammar']]],
+    ['Psicología y sociedad', [['Comportamiento y mente', 'vocab'], ['La felicidad, ¿se puede aprender?', 'talk'], ['Asesorar a un amigo en crisis', 'role'], ['Conectores avanzados: indem, sofern, zumal', 'grammar']]],
+    ['Argumentar y examen C1', [['Expresiones idiomáticas', 'vocab'], ['Exposición de un tema (examen)', 'talk'], ['Debate formal con contraargumentos', 'role'], ['Estructurar un discurso', 'grammar']]],
+  ],
+};
 
 export const DAILY = [[5, '5 min', 'Ligero'], [10, '10 min', 'Constante'], [15, '15 min', 'Serio'], [20, '20 min', 'Intenso']];
 
