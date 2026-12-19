@@ -1,0 +1,846 @@
+// Klartext: app principal (rutas, lecciones, chat, modo llamada, ajustes).
+import { TUTORS, GOALS, TYPE_LABEL, LEVELS, DAILY, INTERESTS, SCENARIOS } from './data.js';
+import { S, save, resetState, replaceState, settings, saveSettings, today, yesterday, addDays, streakNow, todayCount, dailyTarget, prepKey, getPrep, putPrep, diag, logDiag } from './store.js';
+import { streamText, askJSON, errorText, warmUp, llmStatus, resetLlmStatus } from './llm.js';
+import { PROVIDER_TYPES, newProvider, providerStatus, resetProvider, testProvider, createSpeaker, sayText, prefetch, hasNaturalVoice, detectKeyType, findAzureRegion, probeUnknownKey } from './tts.js';
+import { unlockAudio, applyVolume, stopSpeaking, isSpeaking } from './audio.js';
+import { listen, stopListening, sttSupported, isListening } from './stt.js';
+import { $, esc, toast, confirmDialog, ICON, avatar, wordify } from './ui.js';
+
+let st = S; // referencia viva al estado (se reemplaza al borrar el progreso)
+const tutor = () => TUTORS[st.tutor] || TUTORS.lena;
+const app = $('#app');
+
+// El primer toque en cualquier parte desbloquea el audio (requisito de los navegadores).
+document.addEventListener('pointerdown', unlockAudio, { once: false, passive: true });
+
+// Hablar con la voz del tutor (natural si hay proveedor, si no la del navegador).
+let currentSpeaker = null;
+function speak(text, force = false, hooks = {}) {
+  if (!text || (!st.voice && !force)) return null;
+  stopSpeech();
+  const t = tutor();
+  currentSpeaker = sayText(text, t, st.level, {
+    onStart: () => { setSpeakingUI(true); hooks.onStart && hooks.onStart(); },
+    onEnd: () => { setSpeakingUI(false); hooks.onEnd && hooks.onEnd(); },
+  });
+  return currentSpeaker;
+}
+function stopSpeech() { if (currentSpeaker) currentSpeaker.stop(); currentSpeaker = null; stopSpeaking(); setSpeakingUI(false); }
+function setSpeakingUI(on) { document.querySelectorAll('.stage .av, .call .av').forEach(a => a.classList.toggle('speaking', on)); }
+
+/* ============ ONBOARDING ============ */
+let ob = { step: 0, goal: null, level: null, daily: 10, interests: [], tutor: 'lena' };
+function renderOnboarding() {
+  const s = ob.step, total = 6;
+  const steps = `<div class="ob-steps">${Array.from({ length: total }, (_, i) => `<i class="${i <= s ? 'on' : ''}"></i>`).join('')}</div>`;
+  let body = '', canNext = true, nextLabel = 'Continuar';
+  if (s === 0) {
+    body = `<div class="hero-word"><span>Sprich</span><span>Deutsch.</span></div>
+      <p class="lead" style="font-size:19px">Aprende alemán hablando con un tutor IA: lecciones guiadas, role-plays, modo llamada y correcciones en cada frase.</p>
+      <p class="muted small">Primero, unas preguntas para crear tu ruta de aprendizaje.</p>`;
+    nextLabel = 'Empezar';
+  } else if (s === 1) {
+    body = `<h1>¿Para qué quieres el alemán?</h1><p class="lead">Tu ruta de lecciones se construye alrededor de esta meta.</p>
+      <div class="choices">${Object.entries(GOALS).map(([k, g]) => `<button class="choice" data-goal="${k}" aria-pressed="${ob.goal === k}"><span class="em">${g.em}</span><span><b>${g.label}</b><span class="d">${g.d}</span></span></button>`).join('')}</div>`;
+    canNext = !!ob.goal;
+  } else if (s === 2) {
+    body = `<h1>¿Cuál es tu nivel?</h1><p class="lead">El tutor adapta su alemán y la ayuda en español a tu nivel.</p>
+      <div class="choices">${LEVELS.map(([k, n, d]) => `<button class="choice" data-level="${k}" aria-pressed="${ob.level === k}"><span class="em lvl-k">${k}</span><span><b>${n}</b><span class="d">${d}</span></span></button>`).join('')}</div>`;
+    canNext = !!ob.level;
+  } else if (s === 3) {
+    body = `<h1>¿Cuánto tiempo al día?</h1><p class="lead">Marca tu meta diaria. Puedes cambiarla cuando quieras.</p>
+      <div class="choices">${DAILY.map(([m, l, d]) => `<button class="choice" data-daily="${m}" aria-pressed="${ob.daily === m}"><span class="em">⏱️</span><span><b>${l}</b><span class="d">${d}</span></span></button>`).join('')}</div>`;
+  } else if (s === 4) {
+    body = `<h1>¿Qué te interesa?</h1><p class="lead">El tutor usará tus temas en las conversaciones. Elige los que quieras.</p>
+      <div class="chips">${INTERESTS.map(i => `<button class="chip" data-int="${esc(i)}" aria-pressed="${ob.interests.includes(i)}">${esc(i)}</button>`).join('')}</div>`;
+  } else if (s === 5) {
+    body = `<h1>Elige tu tutor</h1><p class="lead">Cada tutor tiene su voz y su forma de enseñar.</p>
+      <div class="choices">${Object.values(TUTORS).map(t => `<button class="choice" data-tutor="${t.id}" aria-pressed="${ob.tutor === t.id}">${avatar(t, 48)}<span><b>${t.name} <span class="muted small" style="font-weight:400">de ${t.city}</span></b><span class="d">${t.persona}</span></span></button>`).join('')}</div>`;
+    nextLabel = 'Crear mi ruta';
+  }
+  app.innerHTML = `<main><div class="ob">${steps}${body}<div class="ob-foot">
+    <button class="btn" id="obNext" ${canNext ? '' : 'disabled'}>${nextLabel}</button>
+    ${s > 0 ? `<button class="btn ghost" id="obBack" style="margin-top:8px">Atrás</button>` : ''}</div></div></main>`;
+  app.querySelectorAll('[data-goal]').forEach(b => b.onclick = () => { ob.goal = b.dataset.goal; renderOnboarding(); });
+  app.querySelectorAll('[data-level]').forEach(b => b.onclick = () => { ob.level = b.dataset.level; renderOnboarding(); });
+  app.querySelectorAll('[data-daily]').forEach(b => b.onclick = () => { ob.daily = +b.dataset.daily; renderOnboarding(); });
+  app.querySelectorAll('[data-int]').forEach(b => b.onclick = () => { const i = b.dataset.int; ob.interests = ob.interests.includes(i) ? ob.interests.filter(x => x !== i) : [...ob.interests, i]; b.setAttribute('aria-pressed', ob.interests.includes(i)); });
+  app.querySelectorAll('[data-tutor]').forEach(b => b.onclick = () => { ob.tutor = b.dataset.tutor; renderOnboarding(); const prev = st.tutor; st.tutor = ob.tutor; speak('Hallo! Ich bin ' + TUTORS[ob.tutor].name + '.', true); st.tutor = prev; });
+  $('#obNext').onclick = () => {
+    if (s < 5) { ob.step++; renderOnboarding(); return; }
+    Object.assign(st, { goal: ob.goal, level: ob.level, daily: ob.daily, interests: ob.interests, tutor: ob.tutor, onboarded: true }); save();
+    tab = 'path'; render();
+  };
+  const bk = $('#obBack'); if (bk) bk.onclick = () => { ob.step--; renderOnboarding(); };
+}
+
+/* ============ SHELL ============ */
+let tab = 'path';
+function render() {
+  if (!st.onboarded) { renderOnboarding(); return; }
+  const tabs = [['path', 'Ruta', ICON.path], ['practice', 'Práctica', ICON.chat], ['vocab', 'Vocabulario', ICON.book], ['me', 'Perfil', ICON.user]];
+  app.innerHTML = `<main id="main"></main><nav class="tabs" aria-label="Secciones"><div class="tabs-in">${tabs.map(([k, l, i]) => `<button class="tab" data-tab="${k}" ${tab === k ? 'aria-current="page"' : ''}>${i}<span>${l}</span></button>`).join('')}</div></nav>`;
+  app.querySelectorAll('[data-tab]').forEach(b => b.onclick = () => { tab = b.dataset.tab; render(); });
+  ({ path: renderPath, practice: renderPractice, vocab: renderVocab, me: renderMe })[tab]();
+}
+function keysBanner() {
+  if (settings.llmKeys.length) return '';
+  return `<div class="notice"><b>Falta conectar la IA.</b> Pega tus claves en Perfil › Voces y APIs para hablar con tu tutor. <button class="mini" id="goKeys" style="margin-top:6px">Ir a ajustes</button></div>`;
+}
+function bindKeysBanner() { const g = $('#goKeys'); if (g) g.onclick = openSettings; }
+
+function lessonsFlat() {
+  const g = GOALS[st.goal]; const out = [];
+  g.units.forEach(([ut, ls], ui) => ls.forEach(([t, ty], li) => out.push({ id: `${st.goal}-${ui}-${li}`, title: t, type: ty, unit: ut, ui, li })));
+  return out;
+}
+function renderPath() {
+  const g = GOALS[st.goal], all = lessonsFlat(), t = tutor();
+  const next = all.find(l => !st.done[l.id]);
+  const doneN = all.filter(l => st.done[l.id]).length;
+  const tc = todayCount(), tg = dailyTarget();
+  $('#main').innerHTML = `
+    <div class="top"><div><h1>Hallo!</h1><div class="muted small">${g.em} ${g.label} · Nivel ${st.level}</div></div>
+      <div class="stat" title="Racha de días">🔥 ${streakNow()}</div></div>
+    ${keysBanner()}
+    ${next ? `<div class="next">${avatar(t, 64)}<div style="flex:1"><p>Siguiente lección · ${TYPE_LABEL[next.type]}</p><h2>${esc(next.title)}</h2><p>con ${t.name}</p><button class="btn" data-open="${next.id}">Empezar</button></div></div>`
+      : `<div class="next"><div><h2>¡Ruta completada!</h2><p>Has terminado las ${all.length} lecciones. Prueba otro nivel o meta en tu perfil, o sigue en Práctica.</p></div></div>`}
+    <div class="daily"><span>Meta de hoy</span><div class="bar"><i style="width:${Math.min(100, tc / tg * 100)}%"></i></div><b>${Math.min(tc, tg)}/${tg}</b></div>
+    <p class="muted small" style="margin:-14px 0 20px">${doneN} de ${all.length} lecciones completadas. Puedes saltar a cualquier lección.</p>
+    ${g.units.map(([ut, ls], ui) => `<section class="unit"><div class="unit-h"><small>Unidad ${ui + 1}</small><h3>${esc(ut)}</h3></div><div class="lessons">
+      ${ls.map(([lt, ty], li) => {
+        const id = `${st.goal}-${ui}-${li}`, d = st.done[id], cur = next && next.id === id;
+        return `<button class="lesson ${d ? 'done' : ''} ${cur ? 'cur' : ''}" data-open="${id}"><span class="dot">${d ? '✓' : li + 1}</span><span><b>${esc(lt)}</b><span class="ty">${TYPE_LABEL[ty]}${d ? ` · ${d.score}%` : ''}</span></span><span class="go">›</span></button>`;
+      }).join('')}
+    </div></section>`).join('')}`;
+  bindKeysBanner();
+  $('#main').querySelectorAll('[data-open]').forEach(b => b.onclick = () => { const l = all.find(x => x.id === b.dataset.open); openLesson({ ...l, goalLabel: g.label }); });
+  // Prepara en segundo plano la apertura de la siguiente lección, para que abrirla sea instantáneo.
+  if (next && settings.llmKeys.length && !getPrep(prepKey(next))) setTimeout(() => loadOpening({ ...next }, null).catch(() => {}), 1500);
+}
+
+/* ============ LESSON INTRO ============ */
+let lesson = null;
+function screen(html) {
+  closeScreen();
+  const d = document.createElement('div'); d.className = 'screen'; d.id = 'screen';
+  d.innerHTML = `<div class="screen-in">${html}</div>`;
+  document.body.appendChild(d); return d;
+}
+function closeScreen() {
+  const s = $('#screen'); if (s) s.remove();
+  const p = $('.pop'); if (p) p.remove();
+  document.querySelectorAll('.sheet-bg').forEach(x => x.remove());
+  if (chat) { chat.closed = true; if (chat.abort) chat.abort.abort(); }
+  call.active = false;
+  stopListening(); stopSpeech();
+}
+
+const S_OPENING = {
+  type: 'object', additionalProperties: false, required: ['objective_es', 'scene_es', 'opening'],
+  properties: {
+    objective_es: { type: 'string' }, scene_es: { type: 'string' },
+    opening: { type: 'object', additionalProperties: false, required: ['de', 'es', 'hint_de'], properties: { de: { type: 'string' }, es: { type: 'string' }, hint_de: { type: 'string' } } },
+  },
+};
+const S_DETAILS = {
+  type: 'object', additionalProperties: false, required: ['vocab', 'grammar_rule_es', 'grammar_examples'],
+  properties: {
+    vocab: { type: 'array', items: { type: 'object', additionalProperties: false, required: ['de', 'es', 'ex_de', 'ex_es'], properties: { de: { type: 'string' }, es: { type: 'string' }, ex_de: { type: 'string' }, ex_es: { type: 'string' } } } },
+    grammar_rule_es: { type: 'string' },
+    grammar_examples: { type: 'array', items: { type: 'object', additionalProperties: false, required: ['de', 'es'], properties: { de: { type: 'string' }, es: { type: 'string' } } } },
+  },
+};
+function lessonContext(l) {
+  const t = tutor();
+  return `Alumno hispanohablante de nivel ${st.level} (MCER). Meta: ${GOALS[st.goal].label}. Intereses: ${st.interests.join(', ') || 'generales'}.
+Lección: "${l.title}". Tipo: ${l.type} (${TYPE_LABEL[l.type]}).${l.topic ? ` Situación: ${l.topic}.` : ''}
+Tutor: ${t.name}, de ${t.city}, personalidad: ${t.persona}.`;
+}
+// Parte rápida: objetivo y primer mensaje del tutor. Con esto ya se puede empezar a hablar.
+async function loadOpening(l, signal) {
+  const k = prepKey(l);
+  const c = getPrep(k); if (c && c.opening) return c;
+  const p = await askJSON({
+    prompt: `${lessonContext(l)}
+Prepara el arranque de la lección en JSON:
+- objective_es: objetivo concreto en 1 frase, en español.
+- scene_es: ${l.type === 'role' ? 'papel del tutor y situación, en 1 frase en español' : 'cadena vacía'}.
+- opening.de: primer mensaje del tutor en alemán: saluda${l.type === 'role' ? ', entra en su papel' : ''} y hace UNA pregunta. Nivel ${st.level}, máximo 2 frases.
+- opening.es: traducción al español. opening.hint_de: respuesta modelo corta del alumno.
+Todo el alemán debe ser correcto y natural.`,
+    schema: S_OPENING, maxTokens: 500, signal,
+  });
+  if (!p || !p.opening || !p.opening.de) throw { code: 'invalid_json' };
+  putPrep(k, p);
+  return getPrep(k);
+}
+// Parte lenta: vocabulario y gramática. Se carga detrás, sin bloquear.
+async function loadDetails(l, signal) {
+  const k = prepKey(l);
+  const c = getPrep(k); if (c && c.vocab) return c;
+  const n = l.id.startsWith('p-') ? 4 : 6;
+  const p = await askJSON({
+    prompt: `${lessonContext(l)}
+Devuelve JSON con:
+- vocab: ${n} palabras o expresiones clave (sustantivos con artículo), cada una con traducción, una frase de ejemplo corta de nivel ${st.level} y su traducción.
+- grammar_rule_es: ${l.type === 'grammar' ? 'explicación clara y breve en español de la estructura de la lección (máx 60 palabras)' : 'cadena vacía'}.
+- grammar_examples: ${l.type === 'grammar' ? '3 ejemplos' : 'lista vacía'}.
+Todo el alemán debe ser correcto y natural.`,
+    schema: S_DETAILS, maxTokens: 1200, signal,
+  });
+  putPrep(k, { vocab: p.vocab || [], grammar: p.grammar_rule_es ? { rule_es: p.grammar_rule_es, examples: p.grammar_examples || [] } : null });
+  return getPrep(k);
+}
+
+function openLesson(l) {
+  lesson = { ...l, prep: null };
+  const t = tutor();
+  screen(`<div class="s-head"><button class="icon-btn" id="xBack" aria-label="Cerrar">${ICON.x}</button><div class="t"><b>${esc(l.title)}</b><span>${TYPE_LABEL[l.type]} · ${t.name}</span></div></div>
+    <div class="s-body" id="introBody"><div class="loading"><div class="spinner"></div>${t.name} está preparando tu lección…</div></div>
+    <div class="s-foot" id="introFoot"></div>`);
+  $('#xBack').onclick = () => { closeScreen(); render(); };
+  if (!settings.llmKeys.length) {
+    $('#introBody').innerHTML = `<div class="notice">Para hablar con ${t.name} necesitas tu clave de la API de Claude.</div>`;
+    $('#introFoot').innerHTML = `<button class="btn" id="goSet">Configurar claves</button>`;
+    $('#goSet').onclick = () => { closeScreen(); openSettings(); };
+    return;
+  }
+  prepLesson();
+}
+async function prepLesson() {
+  const l = lesson, t0 = performance.now();
+  try {
+    lesson.prep = await loadOpening(l);
+    logDiag({ what: 'Preparar lección', ms: Math.round(performance.now() - t0) });
+    if (lesson !== l) return;
+    renderIntro();
+    prefetch([lesson.prep.opening.de], tutor());
+    if (!lesson.prep.vocab) {
+      loadDetails(l).then(p => { if (lesson === l) { lesson.prep = p; renderIntro(); prefetch((p.vocab || []).map(v => v.de), tutor()); } })
+        .catch(() => { const v = $('#vocabBox'); if (v) v.innerHTML = '<p class="muted small">No se pudo cargar el vocabulario. Puedes empezar igual.</p>'; });
+    } else prefetch((lesson.prep.vocab || []).map(v => v.de), tutor());
+  } catch (e) {
+    const body = $('#introBody'); if (!body) return;
+    body.innerHTML = `<div class="notice">${esc(errorText(e))}</div>`;
+    $('#introFoot').innerHTML = `<button class="btn" id="retry">Reintentar</button>`;
+    $('#retry').onclick = () => { body.innerHTML = `<div class="loading"><div class="spinner"></div>Preparando…</div>`; $('#introFoot').innerHTML = ''; prepLesson(); };
+  }
+}
+function saveWord(de, es, ex) {
+  if (!de) return false;
+  if (st.words.some(w => w.de.toLowerCase() === de.toLowerCase())) { toast('Ya está en tu vocabulario'); return false; }
+  st.words.unshift({ de, es, ex: ex || '', box: 0, due: today(), added: today() }); save(); toast('Guardada en tu vocabulario'); return true;
+}
+function renderIntro() {
+  const p = lesson.prep, t = tutor();
+  const body = $('#introBody'); if (!body) return;
+  const vocab = (p.vocab || []).map((v, i) => `<div class="vw"><button class="icon-btn" data-say="${esc(v.de)}" aria-label="Escuchar">${ICON.spk}</button>
+      <div class="txt"><div class="de">${esc(v.de)}</div><div class="es">${esc(v.es)}</div>${v.ex_de ? `<div class="ex">${esc(v.ex_de)} <span class="muted">— ${esc(v.ex_es)}</span></div>` : ''}</div>
+      <button class="icon-btn" data-save="${i}" aria-label="Guardar palabra">☆</button></div>`).join('');
+  const gr = p.grammar ? `<div class="card"><h3>La regla</h3><p style="margin:0 0 8px">${esc(p.grammar.rule_es)}</p>${(p.grammar.examples || []).map(x => `<div class="ex-row"><b>${esc(x.de)}</b><div class="muted small">${esc(x.es)}</div></div>`).join('')}</div>` : '';
+  body.innerHTML = `
+    <div class="goal-box"><small>Objetivo</small><p>${esc(p.objective_es)}</p></div>
+    ${p.scene_es ? `<div class="card"><h3>La situación</h3><p style="margin:0">${esc(p.scene_es)}</p></div>` : ''}
+    ${gr}
+    <div class="card" id="vocabBox"><h3>Palabras clave</h3>${p.vocab ? `<p class="muted small" style="margin:0 0 4px">Escúchalas y guarda las que quieras repasar.</p><div class="vocab">${vocab}</div>` : '<p class="muted small"><span class="spinner inline"></span> Cargando vocabulario… puedes empezar ya.</p>'}</div>
+    <p class="muted small">Durante la conversación, toca cualquier palabra alemana para ver su traducción y guardarla.</p>`;
+  $('#introFoot').innerHTML = `<div class="row2" style="margin:0"><button class="btn ghost" id="startCall">${ICON.phone} Modo llamada</button><button class="btn" id="startChat">Hablar con ${t.name}</button></div>`;
+  body.querySelectorAll('[data-say]').forEach(b => b.onclick = () => speak(b.dataset.say, true));
+  body.querySelectorAll('[data-save]').forEach(b => b.onclick = () => { const v = p.vocab[+b.dataset.save]; if (saveWord(v.de, v.es, v.ex_de)) b.textContent = '★'; });
+  $('#startChat').onclick = () => startChat(false);
+  $('#startCall').onclick = () => startChat(true);
+}
+
+/* ============ CHAT ============ */
+let chat = null;
+const target = () => ({ A1: 6, A2: 7, B1: 8, B2: 9 }[st.level] || 7);
+
+function startChat(callMode) {
+  unlockAudio();
+  const p = lesson.prep, t = tutor();
+  closeScreen(); // cierra la pantalla anterior antes de crear la conversación nueva
+  const newChat = {
+    turns: [{ role: 'user', content: '[Empieza la clase]' }, { role: 'assistant', content: p.opening.de }],
+    items: [{ kind: 'tut', de: p.opening.de, es: p.opening.es, showTr: st.level === 'A1' }],
+    hint: p.opening.hint_de, userN: 0, busy: false, done: false, started: Date.now(), feedback: [], lastTutor: p.opening.de,
+  };
+  chat = null;
+  screen(`<div class="stage">${avatar(t, 60)}<div class="meta"><b>${t.name}</b><span>${esc(lesson.title)}</span><div class="prog"><i id="prog" style="width:0%"></i></div></div>
+      <button class="icon-btn" id="callBtn" aria-label="Modo llamada">${ICON.phone}</button>
+      <button class="icon-btn" id="xChat" aria-label="Salir">${ICON.x}</button></div>
+    <div class="msgs" id="msgs" aria-live="polite"></div>
+    <div id="hintBox"></div>
+    <div class="tools"><button class="mini" id="hintBtn">💡 Pista</button><button class="mini" id="helpBtn">🆘 No sé qué decir</button><button class="mini" id="endBtn" style="margin-left:auto">Terminar</button></div>
+    <div id="listenBox"></div>
+    <div class="composer"><button class="mic" id="mic" aria-label="Responder con la voz">${ICON.mic}</button>
+      <textarea id="inp" rows="1" placeholder="Schreib oder sprich auf Deutsch…" aria-label="Tu respuesta"></textarea>
+      <button class="send" id="send" aria-label="Enviar" disabled>${ICON.send}</button></div>`);
+  chat = newChat;
+  $('#xChat').onclick = async () => {
+    if (chat.userN === 0 || await confirmDialog({ title: '¿Salir de la lección?', text: 'Perderás esta conversación.', ok: 'Salir', cancel: 'Seguir', danger: true })) { closeScreen(); render(); }
+  };
+  const inp = $('#inp');
+  inp.oninput = () => { $('#send').disabled = !inp.value.trim() || chat.busy; inp.style.height = 'auto'; inp.style.height = Math.min(inp.scrollHeight, 120) + 'px'; };
+  inp.onkeydown = e => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); if (!$('#send').disabled) sendText(inp.value); } };
+  $('#send').onclick = () => sendText(inp.value);
+  $('#hintBtn').onclick = () => {
+    $('#hintBox').innerHTML = chat.hint ? `<div class="hint">Podrías decir: <b>${esc(chat.hint)}</b> <button class="mini" id="useHint">Usar</button></div>` : '';
+    const u = $('#useHint'); if (u) u.onclick = () => { inp.value = chat.hint; inp.oninput(); inp.focus(); };
+  };
+  $('#helpBtn').onclick = askHelp;
+  $('#endBtn').onclick = () => { if (chat.userN === 0) { toast('Responde al menos una vez para terminar la lección'); return; } finishLesson(); };
+  $('#callBtn').onclick = () => openCall();
+  $('#mic').onclick = micTap;
+  drawChat(true);
+  if (callMode) openCall(true);
+  else speak(p.opening.de);
+}
+
+// Dibuja solo lo nuevo o lo que cambió (cada item guarda su propio nodo).
+function itemHTML(it, i) {
+  if (it.kind === 'tut') return `<div class="m tut"><div class="de">${wordify(it.de || '')}${it.streaming ? '<span class="caret"></span>' : ''}</div>${it.showTr && it.es ? `<div class="tr">${esc(it.es)}</div>` : ''}
+      ${it.streaming ? '' : `<div class="acts"><button class="mini" data-play="${i}">${ICON.spk} Escuchar</button>${it.es ? `<button class="mini" data-tr="${i}">${it.showTr ? 'Ocultar' : 'Traducir'}</button>` : ''}</div>`}</div>`;
+  if (it.kind === 'me') {
+    const f = it.fb; let fb = '';
+    if (f) {
+      const lab = { ok: '✓ Correcto', fix: 'Corrección', tip: 'Más natural' }[f.status] || 'Feedback';
+      fb = `<div class="fb"><button class="fb-chip ${f.status}" data-fb="${i}">${lab}${f.status !== 'ok' ? ' ▾' : ''}</button>${it.openFb && f.status !== 'ok' ? `<div class="fb-body">${f.corrected ? `<div class="cor">${esc(f.corrected)}</div>` : ''}<div class="muted">${esc(f.note_es)}</div></div>` : ''}</div>`;
+    } else if (it.fbPending) fb = `<div class="fb"><span class="fb-chip pending">Revisando…</span></div>`;
+    return `<div class="m me">${esc(it.text)}</div>${fb}`;
+  }
+  if (it.kind === 'help') return `<div class="sys">🆘 Pediste ayuda</div>`;
+  if (it.kind === 'err') return `<div class="notice">${esc(it.text)} <button class="mini" data-retry="1">Reintentar</button></div>`;
+  return '';
+}
+function bindItem(node, it, i) {
+  node.querySelectorAll('[data-play]').forEach(b => b.onclick = () => speak(it.de, true));
+  node.querySelectorAll('[data-tr]').forEach(b => b.onclick = () => { it.showTr = !it.showTr; it.dirty = true; drawChat(); });
+  node.querySelectorAll('[data-fb]').forEach(b => b.onclick = () => { it.openFb = !it.openFb; it.dirty = true; drawChat(); });
+  node.querySelectorAll('.w').forEach(w => w.onclick = () => lookup(w.dataset.w, w.closest('.de').textContent));
+  node.querySelectorAll('[data-retry]').forEach(b => b.onclick = () => { chat.items = chat.items.filter(x => x.kind !== 'err'); node.remove(); callTutor(); });
+}
+function drawChat(full = false) {
+  const box = $('#msgs'); if (!box || !chat) return;
+  if (full) { box.innerHTML = ''; chat.items.forEach(it => { it.node = null; }); }
+  // quita nodos de items eliminados
+  [...box.children].forEach(n => { if (n.classList.contains('typing')) n.remove(); else if (!chat.items.some(it => it.node === n)) n.remove(); });
+  chat.items.forEach((it, i) => {
+    if (it.node && !it.dirty) return;
+    const wrap = document.createElement('div'); wrap.className = 'item';
+    wrap.innerHTML = itemHTML(it, i);
+    bindItem(wrap, it, i);
+    if (it.node) it.node.replaceWith(wrap); else box.appendChild(wrap);
+    it.node = wrap; it.dirty = false;
+  });
+  if (chat.busy && !chat.items.some(x => x.streaming)) { const d = document.createElement('div'); d.className = 'typing'; d.textContent = `${tutor().name} está pensando…`; box.appendChild(d); }
+  const pr = $('#prog'); if (pr) pr.style.width = Math.min(100, chat.userN / target() * 100) + '%';
+  box.scrollTop = box.scrollHeight;
+}
+function rules() {
+  const t = tutor(), p = lesson.prep, l = lesson;
+  const lvl = { A1: 'frases muy cortas (3-8 palabras), presente, vocabulario básico', A2: 'frases simples y cortas, presente y Perfekt', B1: 'alemán natural y claro de nivel B1', B2: 'alemán natural y fluido de nivel B2, con expresiones idiomáticas' }[st.level];
+  return `Eres ${t.name}, tutor/a de alemán de ${t.city}. Personalidad: ${t.persona}. Das una clase de conversación a un hispanohablante de nivel ${st.level}.
+Lección: "${l.title}" (${TYPE_LABEL[l.type]}). Objetivo: ${p.objective_es}
+${p.scene_es ? `Role-play: ${p.scene_es}. Mantente en tu papel.` : ''}
+${p.vocab ? `Vocabulario objetivo: ${p.vocab.map(v => v.de).join(', ')}.` : ''}
+${p.grammar ? `Estructura objetivo: ${p.grammar.rule_es} Haz preguntas que obliguen al alumno a usarla.` : ''}
+Intereses del alumno: ${st.interests.join(', ') || 'generales'}.
+REGLAS:
+- Responde SOLO en alemán, ${lvl}. Reacciona brevemente a lo que dijo el alumno y haz UNA pregunta que avance hacia el objetivo. Máximo 2-3 frases.
+- Nunca escribas frases en nombre del alumno ni des por hecho algo que no dijo. Si su mensaje está vacío, es ruido o no tiene sentido, pídele con amabilidad que lo repita.
+- Si el alumno se sale del tema, responde brevemente y vuelve a la lección.
+- Si el alumno pide ayuda, dale en alemán sencillo un ejemplo de respuesta y repite tu pregunta.
+- Cuando el alumno llegue a la intervención ${target()}, despídete y resume en una frase lo que practicó.
+FORMATO EXACTO (sin nada más):
+<tu respuesta en alemán>
+§ES: <traducción al español de tu respuesta>
+§HINT: <respuesta modelo corta que el alumno podría dar>
+§FIN: <sí si te despediste y la lección terminó, si no: no>`;
+}
+const S_FEEDBACK = {
+  type: 'object', additionalProperties: false, required: ['status', 'corrected', 'note_es'],
+  properties: { status: { type: 'string', enum: ['ok', 'fix', 'tip'] }, corrected: { type: 'string' }, note_es: { type: 'string' } },
+};
+// La corrección va en una llamada aparte y en paralelo: no frena la respuesta del tutor.
+function requestFeedback(item, prevTutor) {
+  item.fbPending = true; item.dirty = true;
+  askJSON({
+    prompt: `Alumno hispanohablante de nivel ${st.level} aprende alemán. El tutor dijo: "${prevTutor}". El alumno respondió: "${item.text}".
+Evalúa SOLO la frase del alumno: status "ok" si es correcta y natural; "fix" si tiene errores (gramática, vocabulario, orden, mayúsculas de sustantivos); "tip" si es correcta pero hay una forma más natural.
+corrected: la frase completa corregida o mejorada ("" si ok). note_es: explicación breve en español (máx 20 palabras; si ok, un elogio corto).`,
+    schema: S_FEEDBACK, maxTokens: 300, timeoutMs: 15000,
+  }).then(f => {
+    item.fb = f; item.fbPending = false; item.dirty = true;
+    if (chat) { chat.feedback.push({ said: item.text, ...f }); drawChat(); }
+  }).catch(() => { item.fbPending = false; item.dirty = true; if (chat) drawChat(); });
+}
+function parseTutor(text) {
+  const i = text.indexOf('§');
+  const de = (i >= 0 ? text.slice(0, i) : text).trim();
+  const get = k => { const m = text.match(new RegExp('§' + k + ':\\s*([^\\n§]*)')); return m ? m[1].trim() : ''; };
+  return { de, es: get('ES'), hint: get('HINT'), fin: /^s[ií]/i.test(get('FIN')) };
+}
+function sendText(raw) {
+  const text = (raw || '').trim();
+  if (!text || !chat || chat.busy) return;
+  const inp = $('#inp'); if (inp) { inp.value = ''; inp.oninput(); }
+  $('#hintBox').innerHTML = '';
+  stopSpeech();
+  chat.userN++;
+  chat.turns.push({ role: 'user', content: `${text}\n\n[Intervención ${chat.userN} de ${target()}]` });
+  const item = { kind: 'me', text };
+  chat.items.push(item);
+  requestFeedback(item, chat.lastTutor);
+  callTutor();
+}
+function askHelp() {
+  if (!chat || chat.busy) return;
+  stopSpeech();
+  chat.turns.push({ role: 'user', content: '[El alumno pide ayuda: no sabe qué decir. No cuenta como intervención.]' });
+  chat.items.push({ kind: 'help' });
+  callTutor();
+}
+// Solo los últimos turnos viajan en cada llamada (la conversación no crece sin límite).
+function trimmedTurns() {
+  let t = chat.turns.slice(-8);
+  while (t.length && t[0].role !== 'user') t = t.slice(1);
+  return t;
+}
+async function callTutor() {
+  if (!chat) return;
+  const myChat = chat;
+  chat.busy = true; chat.abort = new AbortController();
+  const item = { kind: 'tut', de: '', es: '', streaming: true, showTr: st.level === 'A1' };
+  let added = false;
+  drawChat(); const sb = $('#send'); if (sb) sb.disabled = true;
+  setCallStatus('thinking');
+  const t0 = performance.now(); let tFirst = 0, tAudio = 0;
+  const speaker = st.voice ? createSpeaker({
+    tutor: tutor(), level: st.level,
+    onStart: () => { tAudio = performance.now() - t0; setSpeakingUI(true); setCallStatus('speaking'); },
+    onEnd: () => { setSpeakingUI(false); afterTutorSpoke(myChat); },
+  }) : null;
+  currentSpeaker = speaker;
+  try {
+    const full = await streamText({
+      system: rules(), messages: trimmedTurns(), maxTokens: 500, signal: chat.abort.signal,
+      onText: (snap) => {
+        if (myChat.closed) return;
+        if (!tFirst) tFirst = performance.now() - t0;
+        const de = parseTutor(snap).de;
+        if (!added) { myChat.items.push(item); added = true; }
+        item.de = de; item.dirty = true; drawChat();
+        if (speaker) speaker.feed(de);
+        setCallText(de);
+      },
+    });
+    if (myChat.closed) return;
+    const r = parseTutor(full);
+    if (!r.de) throw { code: 'invalid_json' };
+    if (!added) { myChat.items.push(item); added = true; }
+    Object.assign(item, { de: r.de, es: r.es, streaming: false, dirty: true });
+    myChat.turns.push({ role: 'assistant', content: r.de });
+    myChat.lastTutor = r.de;
+    myChat.hint = r.hint || '';
+    myChat.busy = false; drawChat();
+    if (speaker) speaker.finish(r.de); else afterTutorSpoke(myChat);
+    logDiag({ what: 'Turno', primeraPalabra: Math.round(tFirst), vozSonando: tAudio ? Math.round(tAudio) : null, total: Math.round(performance.now() - t0) });
+    if (r.fin || myChat.userN >= target() + 2) { myChat.done = true; showFinishBtn(); }
+  } catch (e) {
+    if (speaker) speaker.stop();
+    if (myChat.closed) return;
+    myChat.busy = false;
+    if (added) myChat.items.splice(myChat.items.indexOf(item), 1);
+    myChat.items.push({ kind: 'err', text: errorText(e) });
+    drawChat();
+    setCallStatus('error', errorText(e));
+  }
+  const inp = $('#inp'); if (inp) inp.oninput();
+}
+function showFinishBtn() {
+  const tools = $('.tools'); if (!tools || $('#finBtn')) return;
+  tools.insertAdjacentHTML('afterend', `<div class="fin-row"><button class="btn yellow" id="finBtn">Ver resultados</button></div>`);
+  $('#finBtn').onclick = finishLesson;
+  if (call.active) { const cf = $('#callFin'); if (cf) cf.hidden = false; }
+}
+
+/* ============ MICRÓFONO (modo chat) ============ */
+function micTap() {
+  if (!sttSupported) { toast('Este navegador no reconoce voz. Usa el dictado del teclado (🎤 de Gboard).'); return; }
+  if (isListening()) { stopListening(); return; }
+  stopSpeech();
+  const mic = $('#mic'), inp = $('#inp');
+  const base = inp.value.trim() ? inp.value.trim() + ' ' : '';
+  const box = $('#listenBox');
+  listen({
+    lastTutor: chat && chat.lastTutor,
+    onStart: () => { mic.classList.add('rec'); box.innerHTML = `<div class="listen"><i class="dotrec"></i><span id="lsTxt">Escuchando… habla en alemán</span><button class="mini" id="stopRec">Parar</button></div>`; $('#stopRec').onclick = () => stopListening(); },
+    onInterim: (t) => { const s = $('#lsTxt'); if (s) s.textContent = t; },
+    onFinal: (t) => { inp.value = (base + t).trim(); inp.oninput(); inp.focus(); toast('Revisa el texto y pulsa enviar'); },
+    onReject: (why) => toast(why === 'vacío' ? 'No te he oído. Prueba otra vez.' : `Descartado: ${why}. Prueba otra vez.`),
+    onError: (c) => {
+      if (c === 'not-allowed' || c === 'service-not-allowed') toast('Permite el micrófono para Klartext en los ajustes del navegador.', 4000);
+      else if (c === 'no-speech') toast('No te he oído. Pulsa el micrófono y habla cerca del teléfono.');
+      else if (c === 'network') toast('El reconocimiento de voz necesita conexión a internet.');
+    },
+    onEnd: () => { mic.classList.remove('rec'); box.innerHTML = ''; },
+  });
+}
+
+/* ============ MODO LLAMADA ============ */
+// Bucle manos libres: habla el tutor → se abre el micrófono → silencio → se envía → responde el tutor.
+const call = { active: false, paused: false, status: 'idle', rejects: 0, undoTimer: null };
+function openCall(fromStart = false) {
+  if (!chat) return;
+  if (!sttSupported) { toast('El modo llamada necesita reconocimiento de voz (Chrome en Android).', 4000); return; }
+  unlockAudio();
+  call.active = true; call.paused = false; call.rejects = 0;
+  const t = tutor();
+  const el = document.createElement('div');
+  el.className = 'call'; el.id = 'call';
+  el.innerHTML = `<div class="call-top"><span class="muted small">${esc(lesson.title)}</span></div>
+    <div class="call-mid">${avatar(t, 150)}<h2>${t.name}</h2><p id="callStatus" class="call-status">Conectando…</p>
+      <p id="callText" class="call-text"></p><div id="callUndo"></div></div>
+    <div class="call-vol"><span aria-hidden="true">🔈</span><input type="range" id="callVol" min="0.2" max="1.5" step="0.05" value="${settings.volume}" aria-label="Volumen del tutor"><span aria-hidden="true">🔊</span></div>
+    <div class="call-btns">
+      <button class="cbtn" id="cRepeat" aria-label="Repetir">${ICON.repeat}<span>Repetir</span></button>
+      <button class="cbtn" id="cSlow" aria-label="Más despacio" aria-pressed="${settings.rate < 1}">${ICON.slow}<span>Despacio</span></button>
+      <button class="cbtn" id="cPause" aria-label="Pausa">${ICON.pause}<span>Pausa</span></button>
+      <button class="cbtn" id="cHelp" aria-label="Ayuda">🆘<span>Ayuda</span></button>
+    </div>
+    <button class="btn yellow" id="callFin" hidden style="margin:0 0 10px">Ver resultados</button>
+    <button class="hang" id="cHang" aria-label="Colgar">${ICON.phone}</button>`;
+  $('#screen').appendChild(el);
+  $('#callVol').oninput = e => { settings.volume = +e.target.value; applyVolume(); saveSettings(); };
+  $('#cRepeat').onclick = () => { stopListening(); if (chat.lastTutor) { setCallStatus('speaking'); speak(chat.lastTutor, true, { onEnd: () => afterTutorSpoke(chat) }); } };
+  $('#cSlow').onclick = e => { settings.rate = settings.rate < 1 ? 1 : 0.8; saveSettings(); e.currentTarget.setAttribute('aria-pressed', settings.rate < 1); toast(settings.rate < 1 ? 'Voz más despacio' : 'Velocidad normal'); };
+  $('#cPause').onclick = togglePause;
+  $('#cHelp').onclick = () => { stopListening(); askHelp(); };
+  $('#callFin').onclick = finishLesson;
+  $('#callFin').hidden = !chat.done;
+  $('#cHang').onclick = closeCall;
+  if (fromStart) {
+    setCallText(chat.lastTutor);
+    setCallStatus('speaking');
+    speak(chat.lastTutor, true, { onEnd: () => afterTutorSpoke(chat) });
+  } else if (!chat.busy && !isSpeaking()) startCallListening();
+}
+function closeCall() {
+  call.active = false; clearTimeout(call.undoTimer);
+  stopListening();
+  const el = $('#call'); if (el) el.remove();
+}
+function togglePause() {
+  call.paused = !call.paused;
+  const b = $('#cPause');
+  if (b) b.innerHTML = call.paused ? `${ICON.play}<span>Seguir</span>` : `${ICON.pause}<span>Pausa</span>`;
+  if (call.paused) { stopListening(); stopSpeech(); setCallStatus('paused'); }
+  else startCallListening();
+}
+function pauseCall(text) {
+  call.paused = true; call.rejects = 0;
+  stopListening();
+  const b = $('#cPause'); if (b) b.innerHTML = `${ICON.play}<span>Seguir</span>`;
+  setCallStatus('paused'); setCallText(text || '');
+}
+function setCallStatus(s, extra) {
+  call.status = s;
+  const el = $('#callStatus'); if (!el) return;
+  el.textContent = { thinking: `${tutor().name} está pensando…`, speaking: `${tutor().name} está hablando`, listening: 'Te escucho… habla en alemán', paused: 'En pausa. Toca Seguir cuando quieras.', error: extra || 'Algo falló.', idle: '' }[s] || '';
+  el.dataset.s = s;
+}
+function setCallText(t) { const el = $('#callText'); if (el && call.active) el.textContent = t || ''; }
+function afterTutorSpoke(c) {
+  if (!call.active || call.paused || c !== chat || chat.busy) return;
+  setTimeout(() => { if (call.active && !call.paused && !chat.busy && !isSpeaking()) startCallListening(); }, 350);
+}
+function startCallListening() {
+  if (!call.active || call.paused || !chat || chat.busy) return;
+  listen({
+    lastTutor: chat.lastTutor,
+    onStart: () => { setCallStatus('listening'); setCallText(''); },
+    onInterim: (t) => setCallText(t),
+    onFinal: (t) => {
+      call.rejects = 0;
+      setCallText(t);
+      if (!settings.autoSendCall) { sendText(t); return; }
+      // Se envía solo, con 1,5 s para deshacer si el reconocimiento escribió algo que no dijiste.
+      const u = $('#callUndo');
+      if (u) { u.innerHTML = `<button class="mini" id="undoBtn">Deshacer</button>`; $('#undoBtn').onclick = () => { clearTimeout(call.undoTimer); u.innerHTML = ''; setCallText(''); startCallListening(); }; }
+      call.undoTimer = setTimeout(() => { if (u) u.innerHTML = ''; if (call.active) sendText(t); }, 1500);
+    },
+    onReject: (why) => {
+      call.rejects++;
+      setCallText(why === 'vacío' ? 'No te he oído.' : `No lo envío: ${why}.`);
+      if (call.rejects >= 3) { pauseCall('No te entiendo bien. Toca Seguir para intentarlo otra vez.'); return; }
+      setTimeout(startCallListening, 700);
+    },
+    onError: (c) => {
+      if (c === 'no-speech') pauseCall('¿Sigues ahí?');
+      else if (c === 'not-allowed' || c === 'service-not-allowed') setCallStatus('error', 'Permite el micrófono para Klartext en los ajustes del navegador.');
+      else if (c === 'speaking') { /* el tutor aún habla: afterTutorSpoke volverá a intentarlo */ }
+      else setCallStatus('error', 'El micrófono falló. Toca Pausa y luego Seguir.');
+    },
+  });
+}
+
+/* ============ BUSCAR PALABRA ============ */
+async function lookup(word, sentence) {
+  const old = $('.pop'); if (old) old.remove();
+  const pop = document.createElement('div'); pop.className = 'pop';
+  pop.innerHTML = `<div class="de">${esc(word)}</div><div>Buscando…</div>`;
+  document.body.appendChild(pop);
+  const close = () => pop.remove();
+  try {
+    const r = await askJSON({
+      prompt: `Palabra alemana "${word}" en la frase: "${sentence}". Devuelve JSON con de (forma base: sustantivos con artículo, verbos en infinitivo) y es (traducción breve al español en este contexto).`,
+      schema: { type: 'object', additionalProperties: false, required: ['de', 'es'], properties: { de: { type: 'string' }, es: { type: 'string' } } },
+      maxTokens: 120, timeoutMs: 10000,
+    });
+    pop.innerHTML = `<div class="de">${esc(r.de || word)}</div><div>${esc(r.es || '')}</div><div class="row"><button id="pSay">🔊 Escuchar</button><button id="pSave">☆ Guardar</button><button id="pX" style="margin-left:auto">Cerrar</button></div>`;
+    pop.querySelector('#pSay').onclick = () => speak(r.de || word, true);
+    pop.querySelector('#pSave').onclick = () => { saveWord(r.de || word, r.es || '', sentence); close(); };
+    pop.querySelector('#pX').onclick = close;
+  } catch (e) { pop.innerHTML = `<div>${esc(errorText(e))}</div><div class="row"><button id="pX">Cerrar</button></div>`; pop.querySelector('#pX').onclick = close; }
+}
+
+/* ============ RESUMEN ============ */
+function finishLesson() {
+  const fb = chat.feedback, n = fb.length || 1;
+  const okN = fb.filter(f => f.status === 'ok').length + fb.filter(f => f.status === 'tip').length * 0.5;
+  const score = Math.round(okN / n * 100);
+  const mins = Math.max(1, Math.round((Date.now() - chat.started) / 60000));
+  const xp = 10 + fb.length * 5 + (score >= 80 ? 10 : 0);
+  const prev = st.done[lesson.id];
+  st.done[lesson.id] = { score: Math.max(score, prev ? prev.score : 0), date: today() };
+  if (st.lastDay !== today()) { st.streak = st.lastDay === yesterday() ? st.streak + 1 : 1; st.lastDay = today(); }
+  if (st.todayDay !== today()) { st.todayDay = today(); st.todayCount = 0; }
+  st.todayCount++; st.xp += xp; st.minutes += mins; save();
+  const errs = fb.filter(f => f.status !== 'ok');
+  const t = tutor(), p = lesson.prep;
+  closeScreen();
+  screen(`<div class="s-head"><div class="t"><b>Lección completada</b><span>${esc(lesson.title)}</span></div></div>
+    <div class="s-body">
+      <div style="display:flex;align-items:center;gap:16px;margin-bottom:6px">${avatar(t, 64)}<div><div class="score">${score}%</div><div class="muted small">frases correctas</div></div></div>
+      <div class="sum-grid"><div><b>+${xp}</b><span>XP</span></div><div><b>🔥 ${st.streak}</b><span>días de racha</span></div><div><b>${mins}′</b><span>minutos</span></div></div>
+      <div class="card"><h3>Tus correcciones</h3>${errs.length ? errs.map(e => `<div class="err"><div><s>${esc(e.said)}</s></div>${e.corrected ? `<div class="ok">${esc(e.corrected)}</div>` : ''}<div class="muted small">${esc(e.note_es)}</div></div>`).join('') : '<p class="muted" style="margin:0">Sin errores en esta lección. Sehr gut!</p>'}</div>
+      ${(p.vocab || []).length ? `<div class="card"><h3>Palabras de la lección</h3>${p.vocab.map((v, i) => `<div class="vw"><div class="txt"><div class="de">${esc(v.de)}</div><div class="es">${esc(v.es)}</div></div><button class="icon-btn" data-save="${i}" aria-label="Guardar">${st.words.some(w => w.de === v.de) ? '★' : '☆'}</button></div>`).join('')}</div>` : ''}
+    </div>
+    <div class="s-foot"><button class="btn" id="contBtn">Continuar</button></div>`);
+  document.querySelectorAll('#screen [data-save]').forEach(b => b.onclick = () => { const v = p.vocab[+b.dataset.save]; if (saveWord(v.de, v.es, v.ex_de)) b.textContent = '★'; });
+  $('#contBtn').onclick = () => { closeScreen(); render(); };
+  chat = null;
+}
+
+/* ============ PRÁCTICA ============ */
+function renderPractice() {
+  const t = tutor();
+  $('#main').innerHTML = `<div class="top"><h1>Práctica</h1></div>${keysBanner()}
+    <button class="free" id="freeTalk">${avatar(t, 56)}<span><b>Charla libre con ${t.name}</b><span class="small">Habla de lo que quieras, a tu nivel</span></span></button>
+    <h2 class="section-t">Situaciones</h2>
+    <div class="grid2">${SCENARIOS.map((s, i) => `<button class="sc" data-sc="${i}"><span class="em">${s[0]}</span><b>${esc(s[1])}</b><span class="muted small">${TYPE_LABEL[s[2]]}</span></button>`).join('')}</div>`;
+  bindKeysBanner();
+  $('#freeTalk').onclick = () => openLesson({ id: 'p-free', title: 'Charla libre', type: 'free', topic: `Conversación libre y amistosa sobre los intereses del alumno (${st.interests.join(', ') || 'temas cotidianos'}); el tutor propone temas` });
+  $('#main').querySelectorAll('[data-sc]').forEach(b => b.onclick = () => { const s = SCENARIOS[+b.dataset.sc]; openLesson({ id: 'p-' + b.dataset.sc, title: s[1], type: s[2], topic: s[3] }); });
+}
+
+/* ============ VOCABULARIO ============ */
+const INTERVALS = [0, 1, 3, 7, 14, 30];
+const dueWords = () => { const d = today(); return st.words.filter(w => w.due <= d); };
+function renderVocab() {
+  const due = dueWords();
+  $('#main').innerHTML = `<div class="top"><h1>Vocabulario</h1><div class="stat">${st.words.length} palabras</div></div>
+    ${st.words.length ? `<button class="btn ${due.length ? '' : 'ghost'}" id="revBtn" ${due.length ? '' : 'disabled'} style="margin-bottom:18px">${due.length ? `Repasar ahora (${due.length})` : 'Nada que repasar hoy'}</button>
+      <div class="card">${st.words.map((w, i) => `<div class="word-row"><button class="icon-btn" data-say="${i}" aria-label="Escuchar">${ICON.spk}</button><div class="txt"><b>${esc(w.de)}</b><div class="muted small">${esc(w.es)}</div></div>
+        <span class="lvl" title="Nivel de memoria">${[1, 2, 3, 4, 5].map(k => `<i class="${w.box >= k ? 'on' : ''}"></i>`).join('')}</span><button class="icon-btn" data-del="${i}" aria-label="Eliminar">${ICON.x}</button></div>`).join('')}</div>`
+      : `<div class="empty"><p style="font-size:40px;margin:0">📘</p><p>Aún no has guardado palabras.<br>En las lecciones, toca cualquier palabra alemana y pulsa Guardar.</p></div>`}`;
+  const rb = $('#revBtn'); if (rb) rb.onclick = startReview;
+  $('#main').querySelectorAll('[data-say]').forEach(b => b.onclick = () => speak(st.words[+b.dataset.say].de, true));
+  $('#main').querySelectorAll('[data-del]').forEach(b => b.onclick = () => { st.words.splice(+b.dataset.del, 1); save(); renderVocab(); });
+}
+function startReview() {
+  const queue = dueWords().slice(0, 20); let i = 0, shown = false, known = 0;
+  screen(`<div class="s-head"><button class="icon-btn" id="xRev" aria-label="Cerrar">${ICON.x}</button><div class="t"><b>Repaso</b><span id="revCount"></span></div></div><div class="s-body" id="revBody"></div>`);
+  $('#xRev').onclick = () => { closeScreen(); render(); };
+  prefetch(queue.map(w => w.de), tutor());
+  const draw = () => {
+    if (i >= queue.length) { $('#revBody').innerHTML = `<div class="empty"><div class="score">${known}/${queue.length}</div><p>Repaso terminado. Las palabras que fallaste volverán mañana.</p><button class="btn" id="revDone">Volver</button></div>`; $('#revDone').onclick = () => { closeScreen(); render(); }; $('#revCount').textContent = ''; return; }
+    const w = queue[i]; $('#revCount').textContent = `${i + 1} de ${queue.length}`;
+    $('#revBody').innerHTML = `<div class="flash"><div class="muted small">¿Qué significa?</div><div class="big">${esc(w.de)}</div><button class="mini" id="rSay">${ICON.spk} Escuchar</button>
+      ${shown ? `<div style="font-size:20px;font-weight:700">${esc(w.es)}</div>${w.ex ? `<div class="muted small">${esc(w.ex)}</div>` : ''}` : ''}</div>
+      ${shown ? `<div class="row2"><button class="btn ghost" id="rNo">Repasar otra vez</button><button class="btn" id="rYes">Lo sabía</button></div>` : `<button class="btn" id="rShow" style="margin-top:14px">Mostrar respuesta</button>`}`;
+    $('#rSay').onclick = () => speak(w.de, true);
+    if (!shown) { $('#rShow').onclick = () => { shown = true; draw(); }; speak(w.de); }
+    else {
+      const next = ok => { const real = st.words.find(x => x.de === w.de); if (real) { real.box = ok ? Math.min(5, real.box + 1) : 0; real.due = addDays(ok ? INTERVALS[real.box] : 1); save(); } if (ok) known++; i++; shown = false; draw(); };
+      $('#rYes').onclick = () => next(true); $('#rNo').onclick = () => next(false);
+    }
+  };
+  draw();
+}
+
+/* ============ PERFIL ============ */
+function renderMe() {
+  const all = lessonsFlat(), doneN = all.filter(l => st.done[l.id]).length;
+  const opt = (arr, cur) => arr.map(([v, l]) => `<option value="${v}" ${String(v) === String(cur) ? 'selected' : ''}>${esc(l)}</option>`).join('');
+  $('#main').innerHTML = `<div class="top"><h1>Perfil</h1></div>
+    <div class="sum-grid"><div><b>🔥 ${streakNow()}</b><span>racha</span></div><div><b>${st.xp}</b><span>XP total</span></div><div><b>${st.minutes}′</b><span>hablando</span></div></div>
+    <button class="btn yellow" id="openSet" style="margin-bottom:14px">🔑 Voces y APIs</button>
+    <div class="card"><h3>Tu progreso</h3><div class="daily" style="margin:0;border:0;padding:0"><span>${GOALS[st.goal].label}</span><div class="bar"><i style="width:${doneN / all.length * 100}%"></i></div><b>${doneN}/${all.length}</b></div></div>
+    <div class="card"><h3>Ajustes de aprendizaje</h3>
+      <div class="field"><label for="sGoal">Meta</label><select id="sGoal">${opt(Object.entries(GOALS).map(([k, g]) => [k, g.label]), st.goal)}</select></div>
+      <div class="field"><label for="sLevel">Nivel</label><select id="sLevel">${opt(LEVELS.map(([k, n]) => [k, `${k} ${n}`]), st.level)}</select></div>
+      <div class="field"><label for="sTutor">Tutor</label><select id="sTutor">${opt(Object.values(TUTORS).map(x => [x.id, x.name]), st.tutor)}</select></div>
+      <div class="field"><label for="sDaily">Meta diaria</label><select id="sDaily">${opt(DAILY.map(([m, l]) => [m, l]), st.daily)}</select></div>
+      <div class="field"><span>Voz del tutor</span><button class="switch" id="sVoice" role="switch" aria-checked="${st.voice}" aria-label="Voz del tutor"></button></div>
+      <div class="field"><label for="sVol">Volumen</label><input type="range" id="sVol" min="0.2" max="1.5" step="0.05" value="${settings.volume}"></div>
+      <div class="field"><label for="sRate">Velocidad de la voz</label><select id="sRate">${opt([[0.8, 'Despacio'], [0.9, 'Algo despacio'], [1, 'Normal'], [1.1, 'Rápida']], settings.rate)}</select></div>
+      <p class="muted small" style="margin:8px 0 0">Cambiar de meta no borra tu progreso: cada ruta guarda sus lecciones completadas.</p>
+    </div>
+    <div class="card"><h3>Intereses</h3><div class="chips">${INTERESTS.map(i => `<button class="chip" data-int="${esc(i)}" aria-pressed="${st.interests.includes(i)}">${esc(i)}</button>`).join('')}</div></div>
+    <div class="card"><h3>Copia de seguridad</h3><p class="muted small" style="margin:0 0 10px">Copia tu progreso para llevarlo a otro teléfono, o pega una copia para recuperarlo.</p>
+      <div class="row2" style="margin:0"><button class="btn ghost" id="bkCopy">Copiar progreso</button><button class="btn ghost" id="bkPaste">Pegar progreso</button></div></div>
+    <button class="btn ghost" id="reset" style="color:var(--red)">Borrar todo mi progreso</button>`;
+  $('#openSet').onclick = openSettings;
+  $('#sGoal').onchange = e => { st.goal = e.target.value; save(); toast('Meta actualizada'); };
+  $('#sLevel').onchange = e => { st.level = e.target.value; save(); toast('Nivel actualizado'); };
+  $('#sTutor').onchange = e => { st.tutor = e.target.value; save(); speak('Hallo! Ich bin ' + tutor().name + '.', true); };
+  $('#sDaily').onchange = e => { st.daily = +e.target.value; save(); };
+  $('#sVoice').onclick = e => { st.voice = !st.voice; save(); e.target.setAttribute('aria-checked', st.voice); };
+  $('#sVol').oninput = e => { settings.volume = +e.target.value; applyVolume(); saveSettings(); };
+  $('#sVol').onchange = () => speak('So klinge ich jetzt.', true);
+  $('#sRate').onchange = e => { settings.rate = +e.target.value; saveSettings(); speak('So schnell spreche ich jetzt.', true); };
+  $('#main').querySelectorAll('[data-int]').forEach(b => b.onclick = () => { const i = b.dataset.int; st.interests = st.interests.includes(i) ? st.interests.filter(x => x !== i) : [...st.interests, i]; save(); b.setAttribute('aria-pressed', st.interests.includes(i)); });
+  $('#bkCopy').onclick = async () => { try { await navigator.clipboard.writeText(JSON.stringify(st)); toast('Progreso copiado'); } catch (e) { toast('No se pudo copiar'); } };
+  $('#bkPaste').onclick = () => pasteBackup();
+  $('#reset').onclick = async () => {
+    if (await confirmDialog({ title: '¿Borrar todo tu progreso?', text: 'Se borran racha, lecciones, vocabulario y ajustes de aprendizaje. Tus claves se mantienen.', ok: 'Borrar todo', danger: true })) {
+      st = resetState(); ob = { step: 0, goal: null, level: null, daily: 10, interests: [], tutor: 'lena' }; render();
+    }
+  };
+}
+function pasteBackup() {
+  const bg = document.createElement('div'); bg.className = 'sheet-bg';
+  bg.innerHTML = `<div class="sheet" role="dialog" aria-label="Pegar progreso"><h3>Pegar progreso</h3>
+    <textarea id="bkTxt" class="field-in" rows="5" placeholder="Pega aquí la copia"></textarea>
+    <button class="btn" id="bkOk" style="margin-top:10px">Recuperar</button><button class="btn ghost" id="bkNo" style="margin-top:8px">Cancelar</button></div>`;
+  document.body.appendChild(bg);
+  bg.querySelector('#bkNo').onclick = () => bg.remove();
+  bg.querySelector('#bkOk').onclick = () => {
+    try { const o = JSON.parse(bg.querySelector('#bkTxt').value); if (!o || typeof o !== 'object' || !('done' in o)) throw 0; st = replaceState(o); bg.remove(); toast('Progreso recuperado'); render(); }
+    catch (e) { toast('La copia no es válida'); }
+  };
+}
+
+/* ============ AJUSTES: VOCES Y APIs ============ */
+const fmtDate = ms => new Date(ms).toLocaleDateString('es', { day: 'numeric', month: 'short' });
+function openSettings() {
+  screen(`<div class="s-head"><button class="icon-btn" id="xSet" aria-label="Cerrar">${ICON.back}</button><div class="t"><b>Voces y APIs</b><span>Tus claves se guardan solo en este teléfono</span></div></div>
+    <div class="s-body" id="setBody"></div>`);
+  $('#xSet').onclick = () => { closeScreen(); render(); };
+  drawSettings();
+}
+function drawSettings() {
+  const b = $('#setBody'); if (!b) return;
+  const llm = llmStatus();
+  b.innerHTML = `
+    <div class="card"><h3>Añadir una clave</h3>
+      <p class="muted small" style="margin:0 0 8px">Pega cualquier clave: la app reconoce de qué servicio es y la prueba.</p>
+      <input id="newKey" class="field-in" type="password" autocomplete="off" spellcheck="false" placeholder="Pega aquí tu clave">
+      <button class="btn" id="addKey" style="margin-top:10px">Añadir y probar</button>
+      <p id="addMsg" class="small" style="margin:8px 0 0" role="status"></p></div>
+
+    <div class="card"><h3>IA del tutor (Claude)</h3>
+      ${llm.length ? llm.map((k, i) => `<div class="prov"><div class="txt"><b>Clave ${i + 1}</b> <span class="muted small">…${esc(k.tag)}</span><div class="small ${k.until > Date.now() ? 'bad' : 'good'}">${k.until > Date.now() ? `En pausa: ${esc(k.reason)}` : 'Activa'}</div></div>
+        <button class="icon-btn" data-delllm="${i}" aria-label="Quitar clave">${ICON.x}</button></div>`).join('') : '<p class="muted small" style="margin:0">Aún no hay ninguna clave de Claude. Sin ella el tutor no puede responder.</p>'}
+      <div class="field"><label for="llmModel">Modelo</label><select id="llmModel">
+        ${[['claude-haiku-5-5', 'Haiku 5.5 (el más rápido y barato)'], ['claude-sonnet-5-5', 'Sonnet 5.5 (más fino, algo más lento)'], ['claude-opus-5-5', 'Opus 5.5 (el más capaz, más caro)']].map(([v, l]) => `<option value="${v}" ${settings.llmModel === v ? 'selected' : ''}>${l}</option>`).join('')}
+      </select></div>
+      ${llm.some(k => k.until > Date.now()) ? '<button class="mini" id="llmReset">Reactivar claves en pausa</button>' : ''}</div>
+
+    <div class="card"><h3>Voces naturales</h3>
+      <p class="muted small" style="margin:0 0 8px">Se usan en este orden. Si una se queda sin cuota, pasa sola a la siguiente. Si fallan todas, suena la voz del teléfono.</p>
+      ${settings.ttsProviders.length ? settings.ttsProviders.map((p, i) => {
+        const s = providerStatus(p);
+        return `<div class="prov"><div class="txt"><b>${i + 1}. ${esc(p.label)}</b> <span class="muted small">…${esc((p.key || '').slice(-4))}${p.region ? ' · ' + esc(p.region) : ''}</span>
+          <div class="small ${!p.enabled ? 'muted' : s.exhausted ? 'bad' : 'good'}">${!p.enabled ? 'Desactivada' : s.exhausted ? `En pausa hasta ${fmtDate(s.until)}: ${esc(s.reason)}` : 'Activa'} · ${s.chars.toLocaleString('es')} caracteres este mes${s.lastMs ? ` · ${s.lastMs} ms` : ''}</div>
+          ${p.type === 'azure' ? `<label class="small">Región <input class="field-in sm" data-region="${i}" value="${esc(p.region)}" placeholder="westeurope"></label>` : ''}</div>
+          <div class="prov-btns"><button class="icon-btn" data-up="${i}" aria-label="Subir" ${i === 0 ? 'disabled' : ''}>↑</button>
+          <button class="icon-btn" data-test="${i}" aria-label="Probar">${ICON.spk}</button>
+          <button class="switch sm" data-en="${i}" role="switch" aria-checked="${p.enabled}" aria-label="Activar ${esc(p.label)}"></button>
+          <button class="icon-btn" data-del="${i}" aria-label="Quitar">${ICON.x}</button></div></div>`;
+      }).join('') : '<p class="muted small" style="margin:0">Aún no hay voces naturales. Mientras tanto suena la voz del teléfono.</p>'}</div>
+
+    <div class="card"><h3>Modo llamada</h3>
+      <div class="field"><span>Enviar solo al terminar de hablar</span><button class="switch" id="autoSend" role="switch" aria-checked="${settings.autoSendCall}" aria-label="Enviar solo"></button></div>
+      <p class="muted small" style="margin:6px 0 0">Tienes 1,5 s para pulsar Deshacer si el reconocimiento entendió algo que no dijiste.</p></div>
+
+    <details class="card"><summary><b>Diagnóstico de velocidad</b></summary>
+      ${diag.length ? `<table class="diag"><tr><th>Hora</th><th>Qué</th><th>1ª palabra</th><th>Voz</th><th>Total</th></tr>${diag.map(d => `<tr><td>${esc(d.at)}</td><td>${esc(d.what)}</td><td>${d.primeraPalabra ?? '—'}</td><td>${d.vozSonando ?? '—'}</td><td>${d.total ?? d.ms ?? '—'}</td></tr>`).join('')}</table><p class="muted small">Milisegundos. Meta: primera palabra &lt; 1500 y voz &lt; 2500.</p>` : '<p class="muted small">Aún no hay datos. Haz una lección y vuelve aquí.</p>'}
+    </details>`;
+
+  $('#addKey').onclick = addKeyFlow;
+  $('#newKey').onkeydown = e => { if (e.key === 'Enter') addKeyFlow(); };
+  b.querySelectorAll('[data-delllm]').forEach(x => x.onclick = async () => { if (await confirmDialog({ title: '¿Quitar esta clave de Claude?', ok: 'Quitar', danger: true })) { settings.llmKeys.splice(+x.dataset.delllm, 1); saveSettings(); drawSettings(); } });
+  $('#llmModel').onchange = e => { settings.llmModel = e.target.value; saveSettings(); toast('Modelo actualizado'); };
+  const lr = $('#llmReset'); if (lr) lr.onclick = () => { resetLlmStatus(); drawSettings(); };
+  b.querySelectorAll('[data-up]').forEach(x => x.onclick = () => { const i = +x.dataset.up; const a = settings.ttsProviders; [a[i - 1], a[i]] = [a[i], a[i - 1]]; saveSettings(); drawSettings(); });
+  b.querySelectorAll('[data-en]').forEach(x => x.onclick = () => { const p = settings.ttsProviders[+x.dataset.en]; p.enabled = !p.enabled; if (p.enabled) resetProvider(p); saveSettings(); drawSettings(); });
+  b.querySelectorAll('[data-del]').forEach(x => x.onclick = async () => { if (await confirmDialog({ title: '¿Quitar esta voz?', ok: 'Quitar', danger: true })) { settings.ttsProviders.splice(+x.dataset.del, 1); saveSettings(); drawSettings(); } });
+  b.querySelectorAll('[data-test]').forEach(x => x.onclick = async () => {
+    unlockAudio();
+    const p = settings.ttsProviders[+x.dataset.test];
+    toast(`Probando ${p.label}…`);
+    const r = await testProvider(p, tutor());
+    if (r.ok) { toast(`${p.label} funciona (${r.ms} ms)`); const a = new Audio(r.url); a.play().catch(() => {}); }
+    else toast(`${p.label} falló: ${{ quota: 'cuota agotada', auth: 'clave inválida', rate: 'demasiadas peticiones' }[r.kind] || 'no responde'}`, 4000);
+    drawSettings();
+  });
+  b.querySelectorAll('[data-region]').forEach(x => x.onchange = () => { const p = settings.ttsProviders[+x.dataset.region]; p.region = x.value.trim(); resetProvider(p); saveSettings(); toast('Región guardada. Pulsa 🔊 para probar.'); });
+  $('#autoSend').onclick = e => { settings.autoSendCall = !settings.autoSendCall; saveSettings(); e.target.setAttribute('aria-checked', settings.autoSendCall); };
+}
+async function addKeyFlow() {
+  const inp = $('#newKey'), msg = $('#addMsg'), btn = $('#addKey');
+  const key = inp.value.trim().replace(/\s+/g, '');
+  if (!key) return;
+  unlockAudio();
+  if (settings.llmKeys.includes(key) || settings.ttsProviders.some(p => p.key === key)) { msg.textContent = 'Esa clave ya está añadida.'; return; }
+  btn.disabled = true; msg.className = 'small'; msg.textContent = 'Reconociendo la clave…';
+  try {
+    let type = detectKeyType(key);
+    if (type === 'anthropic') {
+      settings.llmKeys.push(key); saveSettings();
+      msg.textContent = 'Probando la clave de Claude…';
+      try {
+        await askJSON({ prompt: 'Devuelve {"ok":true}', schema: { type: 'object', additionalProperties: false, required: ['ok'], properties: { ok: { type: 'boolean' } } }, maxTokens: 20, timeoutMs: 15000 });
+        msg.className = 'small good'; msg.textContent = 'Clave de Claude añadida y funcionando.';
+      } catch (e) { msg.className = 'small bad'; msg.textContent = `Clave de Claude añadida, pero la prueba falló: ${errorText(e)}`; }
+      warmUp();
+    } else {
+      if (!type) { msg.textContent = 'Formato desconocido. Probando en cada servicio de voz…'; type = await probeUnknownKey(key, tutor()); }
+      if (!type) { msg.className = 'small bad'; msg.textContent = 'No reconozco esta clave ni funciona en ElevenLabs, OpenAI, Google o Azure. Revisa que esté completa.'; return; }
+      const p = newProvider(type); p.key = key;
+      if (type === 'azure') {
+        msg.textContent = 'Clave de Azure: buscando su región…';
+        p.region = await findAzureRegion(key) || '';
+        if (!p.region) { msg.className = 'small bad'; msg.textContent = 'Clave de Azure, pero no encontré su región. Escríbela en la lista de voces, debajo.'; }
+      }
+      msg.textContent = `Es de ${p.label}. Probando la voz…`;
+      const r = await testProvider(p, tutor());
+      settings.ttsProviders.push(p); saveSettings();
+      if (r.ok) { msg.className = 'small good'; msg.textContent = `${p.label} añadida y funcionando (${r.ms} ms).`; const a = new Audio(r.url); a.play().catch(() => {}); }
+      else { msg.className = 'small bad'; msg.textContent = `${p.label} añadida, pero ahora mismo falla: ${{ quota: 'cuota agotada', auth: 'clave inválida o sin permiso', rate: 'demasiadas peticiones' }[r.kind] || 'no responde'}.`; }
+    }
+    inp.value = '';
+    const m = msg.textContent, c = msg.className;
+    drawSettings();
+    const m2 = $('#addMsg'); if (m2) { m2.textContent = m; m2.className = c; }
+  } finally { const b2 = $('#addKey'); if (b2) b2.disabled = false; }
+}
+
+/* ============ ARRANQUE ============ */
+warmUp();
+render();
+if ('serviceWorker' in navigator) window.addEventListener('load', () => navigator.serviceWorker.register('./sw.js').catch(() => {}));
