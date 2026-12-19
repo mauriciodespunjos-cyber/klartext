@@ -747,8 +747,8 @@ function drawSettings() {
   const llm = llmStatus();
   b.innerHTML = `
     <div class="card"><h3>Añadir una clave</h3>
-      <p class="muted small" style="margin:0 0 8px">Pega cualquier clave: la app reconoce de qué servicio es y la prueba.</p>
-      <input id="newKey" class="field-in" type="password" autocomplete="off" spellcheck="false" placeholder="Pega aquí tu clave">
+      <p class="muted small" style="margin:0 0 8px">Pega una o varias claves a la vez (una por línea): la app reconoce de qué servicio es cada una y la prueba. Solo hace falta hacerlo una vez; quedan guardadas en este teléfono.</p>
+      <textarea id="newKey" class="field-in keys" rows="4" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="Pega aquí tus claves"></textarea>
       <button class="btn" id="addKey" style="margin-top:10px">Añadir y probar</button>
       <p id="addMsg" class="small" style="margin:8px 0 0" role="status"></p></div>
 
@@ -782,7 +782,6 @@ function drawSettings() {
     </details>`;
 
   $('#addKey').onclick = addKeyFlow;
-  $('#newKey').onkeydown = e => { if (e.key === 'Enter') addKeyFlow(); };
   b.querySelectorAll('[data-delllm]').forEach(x => x.onclick = async () => { if (await confirmDialog({ title: '¿Quitar esta clave de Claude?', ok: 'Quitar', danger: true })) { settings.llmKeys.splice(+x.dataset.delllm, 1); saveSettings(); drawSettings(); } });
   $('#llmModel').onchange = e => { settings.llmModel = e.target.value; saveSettings(); toast('Modelo actualizado'); };
   const lr = $('#llmReset'); if (lr) lr.onclick = () => { resetLlmStatus(); drawSettings(); };
@@ -801,12 +800,22 @@ function drawSettings() {
   b.querySelectorAll('[data-region]').forEach(x => x.onchange = () => { const p = settings.ttsProviders[+x.dataset.region]; p.region = x.value.trim(); resetProvider(p); saveSettings(); toast('Región guardada. Pulsa 🔊 para probar.'); });
   $('#autoSend').onclick = e => { settings.autoSendCall = !settings.autoSendCall; saveSettings(); e.target.setAttribute('aria-checked', settings.autoSendCall); };
 }
+// Acepta varias claves pegadas juntas (separadas por líneas, espacios o comas) y las añade una a una.
 async function addKeyFlow() {
-  const inp = $('#newKey'), msg = $('#addMsg'), btn = $('#addKey');
-  const key = inp.value.trim().replace(/\s+/g, '');
-  if (!key) return;
+  const inp = $('#newKey');
+  const keys = [...new Set(inp.value.split(/[\s,;]+/).map(k => k.trim().replace(/^["']|["']$/g, '')).filter(k => k.length >= 20))];
+  if (!keys.length) { $('#addMsg').textContent = 'No encuentro ninguna clave en el texto pegado.'; return; }
+  const results = [];
+  for (const k of keys) { await addOneKey(k); const m = $('#addMsg'); results.push({ text: m.textContent.startsWith('…') ? m.textContent : `…${k.slice(-4)}: ${m.textContent}`, cls: m.className }); }
+  inp.value = '';
+  drawSettings();
+  const m2 = $('#addMsg');
+  if (m2) { m2.innerHTML = results.map(r => `<span class="${r.cls.replace('small', '').trim()}">${esc(r.text)}</span>`).join('<br>'); m2.className = 'small'; }
+}
+async function addOneKey(key) {
+  const msg = $('#addMsg'), btn = $('#addKey');
   unlockAudio();
-  if (settings.llmKeys.includes(key) || settings.ttsProviders.some(p => p.key === key)) { msg.textContent = 'Esa clave ya está añadida.'; return; }
+  if (settings.llmKeys.includes(key) || settings.ttsProviders.some(p => p.key === key)) { msg.className = 'small'; msg.textContent = `…${key.slice(-4)}: ya estaba añadida.`; return; }
   btn.disabled = true; msg.className = 'small'; msg.textContent = 'Reconociendo la clave…';
   try {
     let type = detectKeyType(key);
@@ -833,10 +842,6 @@ async function addKeyFlow() {
       if (r.ok) { msg.className = 'small good'; msg.textContent = `${p.label} añadida y funcionando (${r.ms} ms).`; const a = new Audio(r.url); a.play().catch(() => {}); }
       else { msg.className = 'small bad'; msg.textContent = `${p.label} añadida, pero ahora mismo falla: ${{ quota: 'cuota agotada', auth: 'clave inválida o sin permiso', rate: 'demasiadas peticiones' }[r.kind] || 'no responde'}.`; }
     }
-    inp.value = '';
-    const m = msg.textContent, c = msg.className;
-    drawSettings();
-    const m2 = $('#addMsg'); if (m2) { m2.textContent = m; m2.className = c; }
   } finally { const b2 = $('#addKey'); if (b2) b2.disabled = false; }
 }
 
