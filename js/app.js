@@ -1,7 +1,7 @@
 // Klartext: app principal (rutas, lecciones, chat, modo llamada, ajustes).
 import { TUTORS, GOALS, TYPE_LABEL, LEVELS, DAILY, INTERESTS, SCENARIOS } from './data.js';
 import { S, save, resetState, replaceState, settings, saveSettings, today, yesterday, addDays, streakNow, todayCount, dailyTarget, prepKey, getPrep, putPrep, diag, logDiag } from './store.js';
-import { streamText, askJSON, errorText, warmUp, llmStatus, resetLlmStatus } from './llm.js';
+import { streamText, askJSON, errorText, warmUp, llmStatus, resetLlmStatus, hasLlm, LLM_TYPES, newLlmProvider, testLlm } from './llm.js';
 import { PROVIDER_TYPES, newProvider, providerStatus, resetProvider, testProvider, createSpeaker, sayText, prefetch, hasNaturalVoice, detectKeyType, findAzureRegion, probeUnknownKey } from './tts.js';
 import { unlockAudio, applyVolume, stopSpeaking, isSpeaking } from './audio.js';
 import { listen, stopListening, sttSupported, isListening } from './stt.js';
@@ -85,7 +85,7 @@ function render() {
   ({ path: renderPath, practice: renderPractice, vocab: renderVocab, me: renderMe })[tab]();
 }
 function keysBanner() {
-  if (settings.llmKeys.length) return '';
+  if (hasLlm()) return '';
   return `<div class="notice"><b>Falta conectar la IA.</b> Pega tus claves en Perfil › Voces y APIs para hablar con tu tutor. <button class="mini" id="goKeys" style="margin-top:6px">Ir a ajustes</button></div>`;
 }
 function bindKeysBanner() { const g = $('#goKeys'); if (g) g.onclick = openSettings; }
@@ -117,7 +117,7 @@ function renderPath() {
   bindKeysBanner();
   $('#main').querySelectorAll('[data-open]').forEach(b => b.onclick = () => { const l = all.find(x => x.id === b.dataset.open); openLesson({ ...l, goalLabel: g.label }); });
   // Prepara en segundo plano la apertura de la siguiente lección, para que abrirla sea instantáneo.
-  if (next && settings.llmKeys.length && !getPrep(prepKey(next))) setTimeout(() => loadOpening({ ...next }, null).catch(() => {}), 1500);
+  if (next && hasLlm() && !getPrep(prepKey(next))) setTimeout(() => loadOpening({ ...next }, null).catch(() => {}), 1500);
 }
 
 /* ============ LESSON INTRO ============ */
@@ -201,8 +201,8 @@ function openLesson(l) {
     <div class="s-body" id="introBody"><div class="loading"><div class="spinner"></div>${t.name} está preparando tu lección…</div></div>
     <div class="s-foot" id="introFoot"></div>`);
   $('#xBack').onclick = () => { closeScreen(); render(); };
-  if (!settings.llmKeys.length) {
-    $('#introBody').innerHTML = `<div class="notice">Para hablar con ${t.name} necesitas tu clave de la API de Claude.</div>`;
+  if (!hasLlm()) {
+    $('#introBody').innerHTML = `<div class="notice">Para hablar con ${t.name} necesitas al menos una clave de IA (por ejemplo, la de Google AI Studio).</div>`;
     $('#introFoot').innerHTML = `<button class="btn" id="goSet">Configurar claves</button>`;
     $('#goSet').onclick = () => { closeScreen(); openSettings(); };
     return;
@@ -348,7 +348,9 @@ ${p.vocab ? `Vocabulario objetivo: ${p.vocab.map(v => v.de).join(', ')}.` : ''}
 ${p.grammar ? `Estructura objetivo: ${p.grammar.rule_es} Haz preguntas que obliguen al alumno a usarla.` : ''}
 Intereses del alumno: ${st.interests.join(', ') || 'generales'}.
 REGLAS:
-- Responde SOLO en alemán, ${lvl}. Reacciona brevemente a lo que dijo el alumno y haz UNA pregunta que avance hacia el objetivo. Máximo 2-3 frases.
+- Responde SOLO en alemán, ${lvl}. Texto plano: sin Markdown, sin asteriscos, sin emojis.
+- Usa el vocabulario objetivo con la declinación correcta según la frase (no lo copies en nominativo).
+- No repitas una pregunta que ya hiciste: si el alumno ya respondió, avanza a otro aspecto del objetivo. Reacciona brevemente a lo que dijo el alumno y haz UNA pregunta que avance hacia el objetivo. Máximo 2-3 frases.
 - Nunca escribas frases en nombre del alumno ni des por hecho algo que no dijo. Si su mensaje está vacío, es ruido o no tiene sentido, pídele con amabilidad que lo repita.
 - Si el alumno se sale del tema, responde brevemente y vuelve a la lección.
 - Si el alumno pide ayuda, dale en alemán sencillo un ejemplo de respuesta y repite tu pregunta.
@@ -368,7 +370,8 @@ function requestFeedback(item, prevTutor) {
   item.fbPending = true; item.dirty = true;
   askJSON({
     prompt: `Alumno hispanohablante de nivel ${st.level} aprende alemán. El tutor dijo: "${prevTutor}". El alumno respondió: "${item.text}".
-Evalúa SOLO la frase del alumno: status "ok" si es correcta y natural; "fix" si tiene errores (gramática, vocabulario, orden, mayúsculas de sustantivos); "tip" si es correcta pero hay una forma más natural.
+Evalúa SOLO el idioma de la frase del alumno (gramática, vocabulario, orden, mayúsculas, naturalidad). No juzgues el contenido ni si responde a la pregunta, y conserva siempre lo que quiso decir: nunca cambies su significado.
+status "ok" si es correcta y natural; "fix" si tiene errores (gramática, vocabulario, orden, mayúsculas de sustantivos); "tip" si es correcta pero hay una forma más natural.
 corrected: la frase completa corregida o mejorada ("" si ok). note_es: explicación breve en español (máx 20 palabras; si ok, un elogio corto).`,
     schema: S_FEEDBACK, maxTokens: 300, timeoutMs: 15000,
   }).then(f => {
@@ -376,10 +379,11 @@ corrected: la frase completa corregida o mejorada ("" si ok). note_es: explicaci
     if (chat) { chat.feedback.push({ said: item.text, ...f }); drawChat(); }
   }).catch(() => { item.fbPending = false; item.dirty = true; if (chat) drawChat(); });
 }
+const plain = t => t.replace(/\*\*?|__|`|#+\s/g, '');
 function parseTutor(text) {
   const i = text.indexOf('§');
-  const de = (i >= 0 ? text.slice(0, i) : text).trim();
-  const get = k => { const m = text.match(new RegExp('§' + k + ':\\s*([^\\n§]*)')); return m ? m[1].trim() : ''; };
+  const de = plain(i >= 0 ? text.slice(0, i) : text).trim();
+  const get = k => { const m = text.match(new RegExp('§' + k + ':\\s*([^\\n§]*)')); return m ? plain(m[1]).trim() : ''; };
   return { de, es: get('ES'), hint: get('HINT'), fin: /^s[ií]/i.test(get('FIN')) };
 }
 function sendText(raw) {
@@ -417,9 +421,10 @@ async function callTutor() {
   drawChat(); const sb = $('#send'); if (sb) sb.disabled = true;
   setCallStatus('thinking');
   const t0 = performance.now(); let tFirst = 0, tAudio = 0;
+  const entry = { what: 'Turno', primeraPalabra: null, vozSonando: null, total: null };
   const speaker = st.voice ? createSpeaker({
     tutor: tutor(), level: st.level,
-    onStart: () => { tAudio = performance.now() - t0; setSpeakingUI(true); setCallStatus('speaking'); },
+    onStart: () => { tAudio = performance.now() - t0; entry.vozSonando = Math.round(tAudio); setSpeakingUI(true); setCallStatus('speaking'); },
     onEnd: () => { setSpeakingUI(false); afterTutorSpoke(myChat); },
   }) : null;
   currentSpeaker = speaker;
@@ -446,7 +451,8 @@ async function callTutor() {
     myChat.hint = r.hint || '';
     myChat.busy = false; drawChat();
     if (speaker) speaker.finish(r.de); else afterTutorSpoke(myChat);
-    logDiag({ what: 'Turno', primeraPalabra: Math.round(tFirst), vozSonando: tAudio ? Math.round(tAudio) : null, total: Math.round(performance.now() - t0) });
+    entry.primeraPalabra = Math.round(tFirst); entry.total = Math.round(performance.now() - t0); if (tAudio) entry.vozSonando = Math.round(tAudio);
+    logDiag(entry);
     if (r.fin || myChat.userN >= target() + 2) { myChat.done = true; showFinishBtn(); }
   } catch (e) {
     if (speaker) speaker.stop();
@@ -735,6 +741,7 @@ function pasteBackup() {
 }
 
 /* ============ AJUSTES: VOCES Y APIs ============ */
+const fmtTime = ms => (ms - Date.now() > 20 * 36e5) ? fmtDate(ms) : new Date(ms).toLocaleTimeString('es', { hour: '2-digit', minute: '2-digit' });
 const fmtDate = ms => new Date(ms).toLocaleDateString('es', { day: 'numeric', month: 'short' });
 function openSettings() {
   screen(`<div class="s-head"><button class="icon-btn" id="xSet" aria-label="Cerrar">${ICON.back}</button><div class="t"><b>Voces y APIs</b><span>Tus claves se guardan solo en este teléfono</span></div></div>
@@ -744,7 +751,6 @@ function openSettings() {
 }
 function drawSettings() {
   const b = $('#setBody'); if (!b) return;
-  const llm = llmStatus();
   b.innerHTML = `
     <div class="card"><h3>Añadir una clave</h3>
       <p class="muted small" style="margin:0 0 8px">Pega una o varias claves a la vez (una por línea): la app reconoce de qué servicio es cada una y la prueba. Solo hace falta hacerlo una vez; quedan guardadas en este teléfono.</p>
@@ -752,20 +758,26 @@ function drawSettings() {
       <button class="btn" id="addKey" style="margin-top:10px">Añadir y probar</button>
       <p id="addMsg" class="small" style="margin:8px 0 0" role="status"></p></div>
 
-    <div class="card"><h3>IA del tutor (Claude)</h3>
-      ${llm.length ? llm.map((k, i) => `<div class="prov"><div class="txt"><b>Clave ${i + 1}</b> <span class="muted small">…${esc(k.tag)}</span><div class="small ${k.until > Date.now() ? 'bad' : 'good'}">${k.until > Date.now() ? `En pausa: ${esc(k.reason)}` : 'Activa'}</div></div>
-        <button class="icon-btn" data-delllm="${i}" aria-label="Quitar clave">${ICON.x}</button></div>`).join('') : '<p class="muted small" style="margin:0">Aún no hay ninguna clave de Claude. Sin ella el tutor no puede responder.</p>'}
-      <div class="field"><label for="llmModel">Modelo</label><select id="llmModel">
-        ${[['claude-haiku-5-5', 'Haiku 5.5 (el más rápido y barato)'], ['claude-sonnet-5-5', 'Sonnet 5.5 (más fino, algo más lento)'], ['claude-opus-5-5', 'Opus 5.5 (el más capaz, más caro)']].map(([v, l]) => `<option value="${v}" ${settings.llmModel === v ? 'selected' : ''}>${l}</option>`).join('')}
-      </select></div>
-      ${llm.some(k => k.until > Date.now()) ? '<button class="mini" id="llmReset">Reactivar claves en pausa</button>' : ''}</div>
+    <div class="card"><h3>IA del tutor</h3>
+      <p class="muted small" style="margin:0 0 8px">Se usan en este orden. Si una se agota o no responde, pasa sola a la siguiente.</p>
+      ${settings.llmProviders.length ? settings.llmProviders.map((p, i) => {
+        const s = llmStatus(p);
+        return `<div class="prov"><div class="txt"><b>${i + 1}. ${esc(p.label)}</b> <span class="muted small">…${esc((p.key || '').slice(-4))}</span>
+          <div class="small ${!p.enabled ? 'muted' : s.exhausted ? 'bad' : 'good'}">${!p.enabled ? 'Desactivada' : s.exhausted ? `En pausa hasta ${fmtTime(s.until)}: ${esc(s.reason)}` : 'Activa'} · ${esc(s.model)}${s.lastMs ? ` · ${s.lastMs} ms` : ''}</div>
+          ${p.type === 'cloudflare' ? `<label class="small">ID de cuenta <input class="field-in sm" data-acct="${i}" value="${esc(p.accountId)}" placeholder="32 caracteres"></label>` : ''}</div>
+          <div class="prov-btns"><button class="icon-btn" data-lup="${i}" aria-label="Subir" ${i === 0 ? 'disabled' : ''}>↑</button>
+          <button class="icon-btn" data-ltest="${i}" aria-label="Probar">✓</button>
+          <button class="switch sm" data-len="${i}" role="switch" aria-checked="${p.enabled}" aria-label="Activar ${esc(p.label)}"></button>
+          <button class="icon-btn" data-ldel="${i}" aria-label="Quitar">${ICON.x}</button></div></div>`;
+      }).join('') : '<p class="muted small" style="margin:0">Aún no hay ninguna clave de IA. Sin ella el tutor no puede responder.</p>'}
+      ${settings.llmProviders.some(p => llmStatus(p).exhausted) ? '<button class="mini" id="llmReset">Reactivar las que están en pausa</button>' : ''}</div>
 
     <div class="card"><h3>Voces naturales</h3>
       <p class="muted small" style="margin:0 0 8px">Se usan en este orden. Si una se queda sin cuota, pasa sola a la siguiente. Si fallan todas, suena la voz del teléfono.</p>
       ${settings.ttsProviders.length ? settings.ttsProviders.map((p, i) => {
         const s = providerStatus(p);
         return `<div class="prov"><div class="txt"><b>${i + 1}. ${esc(p.label)}</b> <span class="muted small">…${esc((p.key || '').slice(-4))}${p.region ? ' · ' + esc(p.region) : ''}</span>
-          <div class="small ${!p.enabled ? 'muted' : s.exhausted ? 'bad' : 'good'}">${!p.enabled ? 'Desactivada' : s.exhausted ? `En pausa hasta ${fmtDate(s.until)}: ${esc(s.reason)}` : 'Activa'} · ${s.chars.toLocaleString('es')} caracteres este mes${s.lastMs ? ` · ${s.lastMs} ms` : ''}</div>
+          <div class="small ${!p.enabled ? 'muted' : s.exhausted ? 'bad' : 'good'}">${!p.enabled ? 'Desactivada' : s.exhausted ? `En pausa hasta ${fmtTime(s.until)}: ${esc(s.reason)}` : 'Activa'} · ${s.chars.toLocaleString('es')} caracteres este mes${s.lastMs ? ` · ${s.lastMs} ms` : ''}</div>
           ${p.type === 'azure' ? `<label class="small">Región <input class="field-in sm" data-region="${i}" value="${esc(p.region)}" placeholder="westeurope"></label>` : ''}</div>
           <div class="prov-btns"><button class="icon-btn" data-up="${i}" aria-label="Subir" ${i === 0 ? 'disabled' : ''}>↑</button>
           <button class="icon-btn" data-test="${i}" aria-label="Probar">${ICON.spk}</button>
@@ -782,8 +794,12 @@ function drawSettings() {
     </details>`;
 
   $('#addKey').onclick = addKeyFlow;
-  b.querySelectorAll('[data-delllm]').forEach(x => x.onclick = async () => { if (await confirmDialog({ title: '¿Quitar esta clave de Claude?', ok: 'Quitar', danger: true })) { settings.llmKeys.splice(+x.dataset.delllm, 1); saveSettings(); drawSettings(); } });
-  $('#llmModel').onchange = e => { settings.llmModel = e.target.value; saveSettings(); toast('Modelo actualizado'); };
+  const L = settings.llmProviders;
+  b.querySelectorAll('[data-lup]').forEach(x => x.onclick = () => { const i = +x.dataset.lup; [L[i - 1], L[i]] = [L[i], L[i - 1]]; saveSettings(); drawSettings(); });
+  b.querySelectorAll('[data-len]').forEach(x => x.onclick = () => { const p = L[+x.dataset.len]; p.enabled = !p.enabled; saveSettings(); drawSettings(); });
+  b.querySelectorAll('[data-ldel]').forEach(x => x.onclick = async () => { if (await confirmDialog({ title: '¿Quitar esta clave?', ok: 'Quitar', danger: true })) { L.splice(+x.dataset.ldel, 1); saveSettings(); drawSettings(); } });
+  b.querySelectorAll('[data-ltest]').forEach(x => x.onclick = async () => { const p = L[+x.dataset.ltest]; toast(`Probando ${p.label}…`); const r = await testLlm(p); toast(r.ok ? `${p.label} funciona (${r.ms} ms)` : `${p.label} falló: ${llmStatus(p).reason}`, 4000); drawSettings(); });
+  b.querySelectorAll('[data-acct]').forEach(x => x.onchange = () => { const p = L[+x.dataset.acct]; p.accountId = x.value.trim(); saveSettings(); toast('ID guardado. Pulsa ✓ para probar.'); });
   const lr = $('#llmReset'); if (lr) lr.onclick = () => { resetLlmStatus(); drawSettings(); };
   b.querySelectorAll('[data-up]').forEach(x => x.onclick = () => { const i = +x.dataset.up; const a = settings.ttsProviders; [a[i - 1], a[i]] = [a[i], a[i - 1]]; saveSettings(); drawSettings(); });
   b.querySelectorAll('[data-en]').forEach(x => x.onclick = () => { const p = settings.ttsProviders[+x.dataset.en]; p.enabled = !p.enabled; if (p.enabled) resetProvider(p); saveSettings(); drawSettings(); });
@@ -812,40 +828,64 @@ async function addKeyFlow() {
   const m2 = $('#addMsg');
   if (m2) { m2.innerHTML = results.map(r => `<span class="${r.cls.replace('small', '').trim()}">${esc(r.text)}</span>`).join('<br>'); m2.className = 'small'; }
 }
-async function addOneKey(key) {
-  const msg = $('#addMsg'), btn = $('#addKey');
-  unlockAudio();
-  if (settings.llmKeys.includes(key) || settings.ttsProviders.some(p => p.key === key)) { msg.className = 'small'; msg.textContent = `…${key.slice(-4)}: ya estaba añadida.`; return; }
-  btn.disabled = true; msg.className = 'small'; msg.textContent = 'Reconociendo la clave…';
+const LLM_ONLY = ['anthropic', 'nvidia', 'zai', 'cloudflare'];
+const kindText = k => ({ quota: 'cuota agotada', auth: 'clave inválida o sin permiso', rate: 'demasiadas peticiones', credit: 'sin saldo', unreachable: 'el navegador no puede conectar con este servicio', config: 'falta configuración' }[k] || 'no responde');
+async function addOneKey(key, quiet = false) {
+  const msg = $('#addMsg') || { textContent: '', className: '' }, btn = $('#addKey');
+  if (!quiet) unlockAudio();
+  if (settings.llmProviders.some(p => p.key === key) || settings.ttsProviders.some(p => p.key === key)) { msg.className = 'small'; msg.textContent = `…${key.slice(-4)}: ya estaba añadida.`; return msg; }
+  if (btn) btn.disabled = true;
+  msg.className = 'small'; msg.textContent = 'Reconociendo la clave…';
   try {
     let type = detectKeyType(key);
-    if (type === 'anthropic') {
-      settings.llmKeys.push(key); saveSettings();
-      msg.textContent = 'Probando la clave de Claude…';
-      try {
-        await askJSON({ prompt: 'Devuelve {"ok":true}', schema: { type: 'object', additionalProperties: false, required: ['ok'], properties: { ok: { type: 'boolean' } } }, maxTokens: 20, timeoutMs: 15000 });
-        msg.className = 'small good'; msg.textContent = 'Clave de Claude añadida y funcionando.';
-      } catch (e) { msg.className = 'small bad'; msg.textContent = `Clave de Claude añadida, pero la prueba falló: ${errorText(e)}`; }
-      warmUp();
-    } else {
-      if (!type) { msg.textContent = 'Formato desconocido. Probando en cada servicio de voz…'; type = await probeUnknownKey(key, tutor()); }
-      if (!type) { msg.className = 'small bad'; msg.textContent = 'No reconozco esta clave ni funciona en ElevenLabs, OpenAI, Google o Azure. Revisa que esté completa.'; return; }
+    if (!type) { msg.textContent = 'Formato desconocido. Probando en cada servicio de voz…'; type = await probeUnknownKey(key, tutor()); }
+    if (!type) { msg.className = 'small bad'; msg.textContent = 'No reconozco esta clave. Revisa que esté completa.'; return msg; }
+    const parts = [];
+    // Servicios de texto (tutor). Gemini sirve para las dos cosas: texto y voz.
+    if (LLM_ONLY.includes(type) || type === 'gemini') {
+      const lp = newLlmProvider(type, key);
+      settings.llmProviders.push(lp); saveSettings();
+      if (type === 'cloudflare') parts.push({ ok: false, t: `${lp.label}: añadida; falta su ID de cuenta (escríbelo en la lista de IA)` });
+      else { msg.textContent = `Es de ${lp.label}. Probando la IA…`; const r = await testLlm(lp); parts.push({ ok: r.ok, t: r.ok ? `${lp.label} (tutor) funciona, ${r.ms} ms` : `${lp.label} (tutor) añadida, pero ahora falla: ${kindText(r.kind)}` }); }
+    }
+    // Servicios de voz.
+    if (!LLM_ONLY.includes(type)) {
       const p = newProvider(type); p.key = key;
-      if (type === 'azure') {
-        msg.textContent = 'Clave de Azure: buscando su región…';
-        p.region = await findAzureRegion(key) || '';
-        if (!p.region) { msg.className = 'small bad'; msg.textContent = 'Clave de Azure, pero no encontré su región. Escríbela en la lista de voces, debajo.'; }
-      }
-      msg.textContent = `Es de ${p.label}. Probando la voz…`;
+      if (type === 'azure') { msg.textContent = 'Clave de Azure: buscando su región…'; p.region = await findAzureRegion(key) || ''; }
+      msg.textContent = `Probando la voz de ${p.label}…`;
       const r = await testProvider(p, tutor());
       settings.ttsProviders.push(p); saveSettings();
-      if (r.ok) { msg.className = 'small good'; msg.textContent = `${p.label} añadida y funcionando (${r.ms} ms).`; const a = new Audio(r.url); a.play().catch(() => {}); }
-      else { msg.className = 'small bad'; msg.textContent = `${p.label} añadida, pero ahora mismo falla: ${{ quota: 'cuota agotada', auth: 'clave inválida o sin permiso', rate: 'demasiadas peticiones' }[r.kind] || 'no responde'}.`; }
+      parts.push({ ok: r.ok, t: r.ok ? `${p.label} (voz) funciona, ${r.ms} ms` : `${p.label} (voz) añadida, pero ahora falla: ${kindText(r.kind)}` });
+      if (r.ok && !quiet) { const a = new Audio(r.url); a.play().catch(() => {}); }
     }
+    msg.className = 'small ' + (parts.every(x => x.ok) ? 'good' : 'bad');
+    msg.textContent = parts.map(x => x.t).join('. ') + '.';
+    warmUp();
+    return msg;
   } finally { const b2 = $('#addKey'); if (b2) b2.disabled = false; }
+}
+
+// Enlace privado de configuración: …/#setup=<datos>. Lo que va tras "#" nunca llega al servidor.
+// Instala las claves en este teléfono y borra el enlace de la barra de direcciones.
+async function setupFromLink() {
+  const h = location.hash;
+  if (!h.startsWith('#setup=')) return;
+  history.replaceState(null, '', location.pathname + location.search);
+  let data;
+  try { data = JSON.parse(decodeURIComponent(escape(atob(h.slice(7).replace(/-/g, '+').replace(/_/g, '/'))))); } catch (e) { toast('El enlace de configuración no es válido.'); return; }
+  const keys = (data.k || []).filter(Boolean);
+  toast(`Instalando ${keys.length} claves…`, 4000);
+  const lines = [];
+  for (const k of keys) { const m = await addOneKey(k, true); lines.push(m.textContent); }
+  if (data.cf) settings.llmProviders.filter(p => p.type === 'cloudflare').forEach(p => { p.accountId = data.cf; });
+  saveSettings();
+  tab = 'me'; render(); openSettings();
+  const m = $('#addMsg'); if (m) { m.className = 'small'; m.innerHTML = lines.map(esc).join('<br>'); }
 }
 
 /* ============ ARRANQUE ============ */
 warmUp();
 render();
+setupFromLink();
+window.addEventListener('hashchange', setupFromLink);
 if ('serviceWorker' in navigator) window.addEventListener('load', () => navigator.serviceWorker.register('./sw.js').catch(() => {}));

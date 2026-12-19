@@ -1,166 +1,272 @@
-// IA del tutor: Claude por API, con streaming, tiempo límite y rotación de claves.
-// El SDK oficial se carga la primera vez que hace falta.
-import { settings } from './store.js';
+// IA del tutor con rotación automática entre servicios (Google AI Studio / Gemini, Claude,
+// NVIDIA, Z.AI, Cloudflare). Streaming, tiempo límite y reintento: si un servicio se agota o falla,
+// se pasa al siguiente en la misma petición.
+import { settings, saveSettings } from './store.js';
 
-// SDK oficial de Anthropic (v1.17.0) empaquetado en el propio repo: carga rápida y funciona sin depender de un CDN.
+export const LLM_TYPES = {
+  gemini:     { label: 'Google AI Studio (Gemini)', models: ['gemini-3.5-flash-lite', 'gemini-flash-lite-latest', 'gemini-flash-latest'] },
+  anthropic:  { label: 'Claude (Anthropic)',        models: ['claude-haiku-5-5'] },
+  nvidia:     { label: 'NVIDIA',                    models: ['meta/llama-3.3-70b-instruct', 'meta/llama-3.1-8b-instruct'], base: 'https://integrate.api.nvidia.com/v1' },
+  zai:        { label: 'Z.AI (GLM)',                models: ['glm-4.5-flash', 'glm-4.5-air'], base: 'https://api.z.ai/api/paas/v4' },
+  cloudflare: { label: 'Cloudflare Workers AI',     models: ['@cf/meta/llama-3.3-70b-instruct-fp8-fast', '@cf/meta/llama-3.1-8b-instruct-fast'] },
+};
+
+export function newLlmProvider(type, key) {
+  return { id: 'l' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6), type, label: LLM_TYPES[type].label, key, accountId: '', enabled: true };
+}
+
+// Migración: versiones anteriores guardaban solo claves de Claude en llmKeys.
+if (!Array.isArray(settings.llmProviders)) settings.llmProviders = [];
+if (settings.llmKeys && settings.llmKeys.length) {
+  settings.llmKeys.forEach(k => { if (!settings.llmProviders.some(p => p.key === k)) settings.llmProviders.push(newLlmProvider('anthropic', k)); });
+  settings.llmKeys = [];
+  saveSettings();
+}
+export const hasLlm = () => settings.llmProviders.some(p => p.enabled && p.key);
+
+// ---------- estado de cada servicio ----------
+const STATE_KEY = 'klartext.llmstate.v2';
+const state = (() => { try { return JSON.parse(localStorage.getItem(STATE_KEY) || '{}'); } catch (e) { return {}; } })();
+const saveState = () => { try { localStorage.setItem(STATE_KEY, JSON.stringify(state)); } catch (e) {} };
+function st(p) {
+  const s = state[p.id] ||= {};
+  const fp = (p.key || '').slice(-6) + '|' + (p.accountId || '');
+  if (s.fp !== fp) { s.fp = fp; s.until = 0; s.reason = ''; s.model = 0; }
+  return s;
+}
+export function llmStatus(p) { const s = st(p); return { exhausted: (s.until || 0) > Date.now(), until: s.until, reason: s.reason, lastMs: s.lastMs, model: LLM_TYPES[p.type].models[s.model || 0] }; }
+export function resetLlmStatus() { settings.llmProviders.forEach(p => { const s = st(p); s.until = 0; s.reason = ''; }); saveState(); }
+
+export class TutorError extends Error { constructor(code, msg) { super(msg || code); this.code = code; } }
+class ProvError extends Error { constructor(kind, detail) { super(kind); this.kind = kind; this.detail = detail; } }
+
+function mark(p, kind, detail) {
+  const s = st(p), now = Date.now();
+  const map = {
+    auth: [365 * 864e5, 'clave inválida o sin permiso'],
+    credit: [6 * 36e5, 'sin saldo'],
+    rate: [60e3, 'límite de peticiones'],
+    unreachable: [10 * 60e3, 'el navegador no puede conectar con este servicio'],
+    config: [365 * 864e5, 'falta configuración'],
+    transient: [20e3, 'no responde'],
+  };
+  const [ms, why] = map[kind] || map.transient;
+  s.until = now + ms; s.reason = why + (detail ? ` (${String(detail).slice(0, 60)})` : '');
+  saveState();
+}
+
+async function httpFail(res) {
+  let body = ''; try { body = await res.text(); } catch (e) {}
+  const s = res.status, low = body.toLowerCase();
+  if (s === 401 || s === 403) throw new ProvError('auth', s);
+  if (s === 402 || /credit balance|billing|insufficient_quota|insufficient balance/.test(low)) throw new ProvError('credit', s);
+  if (s === 429) throw new ProvError('rate', s);
+  if (s === 404 || s === 400) throw new ProvError('model', `${s} ${body.slice(0, 120)}`);
+  throw new ProvError('transient', s);
+}
+
+// Lee un flujo SSE y llama a onData(json) por cada evento "data:".
+async function readSSE(res, onData) {
+  const reader = res.body.getReader(); const dec = new TextDecoder(); let buf = '';
+  for (;;) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    buf += dec.decode(value, { stream: true });
+    let i;
+    while ((i = buf.indexOf('\n')) >= 0) {
+      const line = buf.slice(0, i).trim(); buf = buf.slice(i + 1);
+      if (!line.startsWith('data:')) continue;
+      const data = line.slice(5).trim();
+      if (!data || data === '[DONE]') continue;
+      try { onData(JSON.parse(data)); } catch (e) {}
+    }
+  }
+}
+
+// Gemini no necesita additionalProperties; se quita por compatibilidad.
+function stripExtra(x) {
+  if (Array.isArray(x)) return x.map(stripExtra);
+  if (x && typeof x === 'object') { const o = {}; for (const [k, v] of Object.entries(x)) if (k !== 'additionalProperties') o[k] = stripExtra(v); return o; }
+  return x;
+}
+
+// ---------- adaptadores ----------
+// Cada uno: (p, model, {system, messages, maxTokens, json, onText, signal}) → texto final.
+const ADAPTERS = {
+  async gemini(p, model, o) {
+    const contents = o.messages.map(m => ({ role: m.role === 'assistant' ? 'model' : 'user', parts: [{ text: m.content }] }));
+    const gen = { maxOutputTokens: o.maxTokens };
+    if (model.includes('3.5-flash-lite')) gen.thinkingConfig = { thinkingLevel: 'minimal' };
+    if (o.json) gen.responseMimeType = 'application/json';
+    if (o.schema) gen.responseJsonSchema = stripExtra(o.schema);
+    const body = JSON.stringify({ systemInstruction: { parts: [{ text: o.system }] }, contents, generationConfig: gen });
+    const base = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}`;
+    const headers = { 'x-goog-api-key': p.key, 'Content-Type': 'application/json' };
+    let res;
+    try {
+      res = await fetch(o.onText ? `${base}:streamGenerateContent?alt=sse` : `${base}:generateContent`, { method: 'POST', headers, body, signal: o.signal });
+    } catch (e) { if (o.signal && o.signal.aborted) throw e; throw new ProvError('unreachable'); }
+    if (!res.ok) await httpFail(res);
+    if (!o.onText) {
+      const d = await res.json();
+      return ((d.candidates || [])[0]?.content?.parts || []).filter(x => x.text && !x.thought).map(x => x.text).join('');
+    }
+    let text = '';
+    await readSSE(res, d => {
+      const parts = (d.candidates || [])[0]?.content?.parts || [];
+      for (const x of parts) if (x.text && !x.thought) { text += x.text; o.onText(text); }
+    });
+    return text;
+  },
+
+  async anthropic(p, model, o) {
+    const Anthropic = await loadSdk();
+    const c = new Anthropic({ apiKey: p.key, dangerouslyAllowBrowser: true, maxRetries: 0, timeout: 45000 });
+    const params = {
+      model, max_tokens: o.maxTokens,
+      system: [{ type: 'text', text: o.system, cache_control: { type: 'ephemeral' } }],
+      messages: o.messages, output_config: { effort: 'low' },
+    };
+    if (o.schema) params.output_config.format = { type: 'json_schema', schema: o.schema };
+    if (model.includes('haiku')) params.thinking = { type: 'disabled' };
+    try {
+      if (!o.onText) {
+        const msg = await c.messages.create(params, { signal: o.signal });
+        return msg.content.filter(b => b.type === 'text').map(b => b.text).join('');
+      }
+      const stream = c.messages.stream(params, { signal: o.signal });
+      stream.on('text', (_d, snap) => o.onText(snap));
+      const msg = await stream.finalMessage();
+      return msg.content.filter(b => b.type === 'text').map(b => b.text).join('');
+    } catch (e) {
+      if (e instanceof Anthropic.APIUserAbortError) throw e;
+      if (e instanceof Anthropic.AuthenticationError || e instanceof Anthropic.PermissionDeniedError) throw new ProvError('auth');
+      if (e instanceof Anthropic.RateLimitError) throw new ProvError('rate');
+      if (e instanceof Anthropic.BadRequestError) throw new ProvError(/credit|balance/i.test(e.message || '') ? 'credit' : 'model', e.message);
+      if (e instanceof Anthropic.APIConnectionError) throw new ProvError('unreachable');
+      throw new ProvError('transient', e.message);
+    }
+  },
+
+  // NVIDIA, Z.AI y Cloudflare usan el formato de OpenAI.
+  async openai(p, model, o, url) {
+    const body = { model, max_tokens: o.maxTokens, stream: !!o.onText, messages: [{ role: 'system', content: o.system }, ...o.messages] };
+    if (o.json) body.response_format = { type: 'json_object' };
+    let res;
+    try {
+      res = await fetch(url, { method: 'POST', signal: o.signal, headers: { Authorization: `Bearer ${p.key}`, 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+    } catch (e) {
+      if (o.signal && o.signal.aborted) throw e;
+      throw new ProvError('unreachable'); // normalmente CORS: el servicio no acepta llamadas desde el navegador
+    }
+    if (!res.ok) await httpFail(res);
+    if (!o.onText) { const d = await res.json(); return d.choices?.[0]?.message?.content || ''; }
+    let text = '';
+    await readSSE(res, d => { const t = d.choices?.[0]?.delta?.content; if (t) { text += t; o.onText(text); } });
+    return text;
+  },
+  nvidia(p, m, o) { return ADAPTERS.openai(p, m, o, `${LLM_TYPES.nvidia.base}/chat/completions`); },
+  zai(p, m, o) { return ADAPTERS.openai(p, m, o, `${LLM_TYPES.zai.base}/chat/completions`); },
+  cloudflare(p, m, o) {
+    if (!p.accountId) throw new ProvError('config', 'falta el ID de cuenta');
+    return ADAPTERS.openai(p, m, o, `https://api.cloudflare.com/client/v4/accounts/${encodeURIComponent(p.accountId)}/ai/v1/chat/completions`);
+  },
+};
+
+// SDK oficial de Anthropic (v1.17.0) empaquetado en el repo; solo se carga si usas una clave de Claude.
 const SDK_URL = './vendor/anthropic-sdk-1.17.0.mjs';
 let sdkPromise = null;
 const loadSdk = () => (sdkPromise ||= import(SDK_URL).then(m => m.default || m.Anthropic));
 
-const clients = new Map();
-async function client(key) {
-  const Anthropic = await loadSdk();
-  if (!clients.has(key)) {
-    // maxRetries 0: los reintentos y el cambio de clave los gestiona rotateKeys(), para no esperar dos veces.
-    clients.set(key, new Anthropic({ apiKey: key, dangerouslyAllowBrowser: true, maxRetries: 0, timeout: 45000 }));
-  }
-  return { c: clients.get(key), Anthropic };
-}
-
-// Estado de cada clave: agotada hasta cierta hora, o inválida.
-const STATE_KEY = 'klartext.llmstate.v1';
-const keyState = (() => { try { return JSON.parse(localStorage.getItem(STATE_KEY) || '{}'); } catch (e) { return {}; } })();
-const saveKeyState = () => { try { localStorage.setItem(STATE_KEY, JSON.stringify(keyState)); } catch (e) {} };
-const tag = k => k.slice(-6);
-export function llmStatus() {
-  return settings.llmKeys.map(k => ({ tag: tag(k), ...(keyState[tag(k)] || {}) }));
-}
-export function resetLlmStatus() { Object.keys(keyState).forEach(k => delete keyState[k]); saveKeyState(); }
-
-export class TutorError extends Error {
-  constructor(code, msg) { super(msg || code); this.code = code; }
-}
-
-function usableKeys() {
+function usable() {
   const now = Date.now();
-  return settings.llmKeys.filter(k => k && !((keyState[tag(k)] || {}).until > now));
+  return settings.llmProviders.filter(p => p.enabled && p.key && !((st(p).until || 0) > now));
 }
 
-function baseParams(system, maxTokens) {
-  const model = settings.llmModel || 'claude-haiku-5-5';
-  const p = {
-    model,
-    max_tokens: maxTokens,
-    // Reglas fijas en el system, con caché de prompt para que cada turno llegue antes.
-    system: [{ type: 'text', text: system, cache_control: { type: 'ephemeral' } }],
-    // Conversación rápida: esfuerzo bajo. En Haiku se apaga el razonamiento interno; en otros modelos no se admite apagarlo.
-    output_config: { effort: 'low' },
-  };
-  if (model.includes('haiku')) p.thinking = { type: 'disabled' };
-  return p;
-}
-
-// Clasifica el error para decidir: cambiar de clave, reintentar o rendirse.
-function classify(err, Anthropic) {
-  if (err instanceof TutorError) return err.code;
-  if (Anthropic && err instanceof Anthropic.APIUserAbortError) return 'aborted';
-  if (Anthropic && (err instanceof Anthropic.AuthenticationError || err instanceof Anthropic.PermissionDeniedError)) return 'bad_key';
-  if (Anthropic && err instanceof Anthropic.RateLimitError) return 'rate';
-  if (Anthropic && err instanceof Anthropic.BadRequestError) {
-    // Saldo agotado llega como 400; es el único caso en que conviene pasar a la siguiente clave.
-    return /credit|balance|billing/i.test(err.message || '') ? 'no_credit' : 'bad_request';
-  }
-  if (Anthropic && (err instanceof Anthropic.InternalServerError || err instanceof Anthropic.APIConnectionError)) return 'transient';
-  if (err && err.status >= 500) return 'transient';
-  return 'transient';
-}
-
-function markKey(key, code) {
-  const now = Date.now();
-  const until = code === 'bad_key' ? now + 365 * 864e5 : code === 'no_credit' ? now + 6 * 36e5 : now + 60e3;
-  keyState[tag(key)] = { until, reason: { bad_key: 'clave inválida', no_credit: 'sin saldo', rate: 'límite por minuto' }[code] || code };
-  saveKeyState();
-}
-
-// Ejecuta fn(cliente) probando claves en orden. Un reintento extra para fallos pasajeros.
-async function rotateKeys(fn, signal) {
-  if (!settings.llmKeys.length) throw new TutorError('no_key');
-  let keys = usableKeys();
-  if (!keys.length) throw new TutorError('all_keys_exhausted');
-  let transientLeft = 1, lastErr;
-  for (let i = 0; i < keys.length; i++) {
-    const { c, Anthropic } = await client(keys[i]);
-    try {
-      return await fn(c);
-    } catch (err) {
-      if (signal && signal.aborted) throw new TutorError('aborted');
-      const code = classify(err, Anthropic);
-      lastErr = err;
-      if (code === 'aborted') throw new TutorError('aborted');
-      if (code === 'bad_key' || code === 'no_credit' || code === 'rate') { markKey(keys[i], code); continue; }
-      if ((code === 'transient' || code === 'timeout') && transientLeft-- > 0) { i--; continue; }
-      if (code === 'refusal') throw err;
-      throw new TutorError(code === 'timeout' ? 'timeout' : code, err && err.message);
-    }
-  }
-  throw new TutorError('all_keys_exhausted', lastErr && lastErr.message);
-}
-
-// Streaming de texto. onText(textoCompletoHastaAhora) se llama con cada trozo.
-// firstTokenMs: si no llega nada en ese tiempo, se cancela y se reintenta (evita el "escribiendo…" eterno).
-export async function streamText({ system, messages, maxTokens = 600, onText, signal, firstTokenMs = 12000, totalMs = 40000 }) {
-  return rotateKeys(async (c) => {
+// Prueba los servicios en orden, con tiempo límite hasta el primer trozo de respuesta.
+async function run(o) {
+  if (!settings.llmProviders.length) throw new TutorError('no_key');
+  const list = usable();
+  if (!list.length) throw new TutorError('all_keys_exhausted');
+  let lastErr = null, retried = false, anyTimeout = false;
+  for (let i = 0; i < list.length; i++) {
+    const p = list[i], s = st(p);
+    const models = LLM_TYPES[p.type].models;
+    const model = models[s.model || 0] || models[0];
     const ac = new AbortController();
     const onOuter = () => ac.abort();
-    if (signal) signal.addEventListener('abort', onOuter, { once: true });
-    let gotFirst = false, timedOut = false;
-    const t1 = setTimeout(() => { if (!gotFirst) { timedOut = true; ac.abort(); } }, firstTokenMs);
-    const t2 = setTimeout(() => { timedOut = true; ac.abort(); }, totalMs);
+    if (o.signal) o.signal.addEventListener('abort', onOuter, { once: true });
+    let got = false, timedOut = false;
+    const t1 = setTimeout(() => { if (!got) { timedOut = true; ac.abort(); } }, o.firstTokenMs);
+    const t2 = setTimeout(() => { timedOut = true; ac.abort(); }, o.totalMs);
+    const t0 = performance.now();
     try {
-      const stream = c.messages.stream({ ...baseParams(system, maxTokens), messages }, { signal: ac.signal });
-      stream.on('text', (_d, snap) => { gotFirst = true; if (onText) onText(snap); });
-      const msg = await stream.finalMessage();
-      if (msg.stop_reason === 'refusal') throw new TutorError('refusal');
-      return msg.content.filter(b => b.type === 'text').map(b => b.text).join('');
-    } catch (err) {
-      if (timedOut && !(signal && signal.aborted)) throw new TutorError('timeout');
-      throw err;
+      const out = await ADAPTERS[p.type](p, model, { ...o, signal: ac.signal, onText: o.onText ? (t) => { got = true; o.onText(t); } : null });
+      s.lastMs = Math.round(performance.now() - t0); saveState();
+      return out;
+    } catch (e) {
+      if (o.signal && o.signal.aborted) throw new TutorError('aborted');
+      lastErr = e;
+      if (timedOut) {
+        anyTimeout = true;
+        // Lento: un reintento y, si vuelve a tardar, al siguiente servicio.
+        if (!retried) { retried = true; i--; continue; }
+        retried = false; mark(p, 'transient', 'tarda demasiado'); continue;
+      }
+      const kind = e instanceof ProvError ? e.kind : 'transient';
+      if (kind === 'model' && (s.model || 0) < models.length - 1) { s.model = (s.model || 0) + 1; saveState(); i--; continue; }
+      mark(p, kind === 'model' ? 'config' : kind, e.detail);
     } finally {
       clearTimeout(t1); clearTimeout(t2);
-      if (signal) signal.removeEventListener('abort', onOuter);
+      if (o.signal) o.signal.removeEventListener('abort', onOuter);
     }
-  }, signal);
+  }
+  throw new TutorError(anyTimeout ? 'timeout' : 'all_keys_exhausted', lastErr && lastErr.message);
 }
 
-// Llamada corta que devuelve JSON con forma fija (salidas estructuradas).
+export async function streamText({ system, messages, maxTokens = 600, onText, signal, firstTokenMs = 10000, totalMs = 40000 }) {
+  return run({ system, messages, maxTokens, onText, signal, firstTokenMs, totalMs });
+}
+
 export async function askJSON({ system, prompt, schema, maxTokens = 1200, signal, timeoutMs = 20000 }) {
-  return rotateKeys(async (c) => {
-    const ac = new AbortController();
-    const onOuter = () => ac.abort();
-    if (signal) signal.addEventListener('abort', onOuter, { once: true });
-    let timedOut = false;
-    const t = setTimeout(() => { timedOut = true; ac.abort(); }, timeoutMs);
-    try {
-      const params = { ...baseParams(system || 'Responde solo con el JSON pedido.', maxTokens), messages: [{ role: 'user', content: prompt }] };
-      if (schema) params.output_config = { ...params.output_config, format: { type: 'json_schema', schema } };
-      const msg = await c.messages.create(params, { signal: ac.signal });
-      if (msg.stop_reason === 'refusal') throw new TutorError('refusal');
-      const text = msg.content.filter(b => b.type === 'text').map(b => b.text).join('');
-      const m = text.match(/\{[\s\S]*\}/);
-      if (!m) throw new TutorError('invalid_json');
-      try { return JSON.parse(m[0]); } catch (e) { throw new TutorError('invalid_json'); }
-    } catch (err) {
-      if (timedOut && !(signal && signal.aborted)) throw new TutorError('timeout');
-      throw err;
-    } finally {
-      clearTimeout(t);
-      if (signal) signal.removeEventListener('abort', onOuter);
-    }
-  }, signal);
+  // El esquema va también en el texto, para los servicios que no admiten salidas estructuradas.
+  const full = schema ? `${prompt}\n\nResponde con un objeto JSON que cumpla exactamente este esquema (mismas claves): ${JSON.stringify(stripExtra(schema))}` : prompt;
+  const text = await run({ system: system || 'Responde solo con un objeto JSON válido, sin texto adicional.', messages: [{ role: 'user', content: full }], maxTokens, json: true, schema, signal, firstTokenMs: timeoutMs, totalMs: timeoutMs });
+  const m = (text || '').match(/\{[\s\S]*\}/);
+  if (!m) throw new TutorError('invalid_json');
+  try { return JSON.parse(m[0]); } catch (e) { throw new TutorError('invalid_json'); }
 }
 
-// Precarga el SDK en segundo plano para que el primer turno no espere la descarga.
-export function warmUp() { if (settings.llmKeys.length) loadSdk().catch(() => {}); }
+// Prueba un servicio concreto desde Ajustes.
+export async function testLlm(p) {
+  const s = st(p); s.until = 0; s.reason = ''; saveState();
+  const models = LLM_TYPES[p.type].models;
+  const t0 = performance.now();
+  for (let k = s.model || 0; k < models.length; k++) {
+    try {
+      const out = await ADAPTERS[p.type](p, models[k], { system: 'Responde en una palabra.', messages: [{ role: 'user', content: 'Sag Hallo.' }], maxTokens: 20, signal: AbortSignal.timeout ? AbortSignal.timeout(15000) : undefined });
+      s.model = k; s.lastMs = Math.round(performance.now() - t0); saveState();
+      return { ok: true, ms: s.lastMs, out };
+    } catch (e) {
+      const kind = e instanceof ProvError ? e.kind : 'transient';
+      if (kind === 'model') continue;
+      mark(p, kind, e.detail);
+      return { ok: false, kind };
+    }
+  }
+  mark(p, 'config', 'ningún modelo disponible');
+  return { ok: false, kind: 'config' };
+}
+
+export function warmUp() { if (settings.llmProviders.some(p => p.type === 'anthropic')) loadSdk().catch(() => {}); }
 
 export function errorText(e) {
   const c = e && e.code;
   return {
-    no_key: 'Falta tu clave de la API de Claude. Añádela en Perfil › Voces y APIs.',
-    all_keys_exhausted: 'Todas tus claves de Claude están agotadas o no son válidas. Revisa Perfil › Voces y APIs.',
+    no_key: 'Falta una clave para la IA del tutor. Añádela en Perfil › Voces y APIs.',
+    all_keys_exhausted: 'Ningún servicio de IA responde ahora mismo (agotados o sin conexión). Revisa Perfil › Voces y APIs o inténtalo en un minuto.',
     timeout: 'El tutor tardó demasiado en responder. Pulsa reintentar.',
-    refusal: 'El tutor no pudo responder a eso. Prueba con otra frase.',
     invalid_json: 'La respuesta llegó incompleta. Pulsa reintentar.',
-    bad_request: 'La petición no fue aceptada. Revisa el modelo elegido en Perfil › Voces y APIs.',
     aborted: 'Cancelado.',
   }[c] || 'No se pudo contactar con el tutor. Revisa tu conexión y pulsa reintentar.';
 }

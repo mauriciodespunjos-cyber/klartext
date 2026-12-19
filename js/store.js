@@ -61,4 +61,5 @@ export function putPrep(k, part) {
 
 // Diagnóstico de tiempos (Fase 1, paso 1): últimos 20 turnos.
 export const diag = [];
-export function logDiag(entry) { diag.unshift({ at: new Date().toLocaleTimeString(), ...entry }); if (diag.length > 20) diag.pop(); }
+// Se guarda el mismo objeto: los datos que llegan después (cuándo empezó a sonar la voz) se ven al abrir el panel.
+export function logDiag(entry) { entry.at = new Date().toLocaleTimeString(); diag.unshift(entry); if (diag.length > 20) diag.pop(); }

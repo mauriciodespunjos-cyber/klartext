@@ -6,6 +6,12 @@ import { createQueue } from './audio.js';
 
 // Voces alemanas por defecto: f1 → Lena, m1 → Jonas, f2 → Frau Albers, m2 → Mehmet.
 export const PROVIDER_TYPES = {
+  gemini: {
+    label: 'Google AI Studio (Gemini)', fields: ['key'], model: 'gemini-3.8-flash-lite-tts',
+    models: ['gemini-3.8-flash-lite-tts', 'gemini-3.8-flash-tts', 'gemini-2.5-flash-preview-tts'],
+    voices: { lena: 'Aoede', jonas: 'Puck', albers: 'Kore', mehmet: 'Charon' },
+    help: 'Clave de aistudio.google.com. Voces de Gemini en alemán.',
+  },
   elevenlabs: {
     label: 'ElevenLabs', fields: ['key'], model: 'eleven_flash_v2_5',
     voices: { lena: '21m00Tcm4TlvDq8ikWAM', jonas: 'pNInz6obpgDQGcFmaJgB', albers: 'EXAVITQu4vr4xnSDxMaL', mehmet: 'ErXwobaYiN019PkySvjV' },
@@ -81,7 +87,62 @@ async function failFrom(res, type) {
 
 const escXml = s => String(s).replace(/[<>&'"]/g, c => ({ '<': '&lt;', '>': '&gt;', '&': '&amp;', "'": '&apos;', '"': '&quot;' }[c]));
 
+// PCM de 16 bits → archivo WAV que cualquier reproductor entiende.
+function pcmToWav(chunks, rate) {
+  const len = chunks.reduce((a, c) => a + c.length, 0);
+  const buf = new ArrayBuffer(44 + len), v = new DataView(buf), u8 = new Uint8Array(buf);
+  const w = (o, str) => { for (let i = 0; i < str.length; i++) v.setUint8(o + i, str.charCodeAt(i)); };
+  w(0, 'RIFF'); v.setUint32(4, 36 + len, true); w(8, 'WAVE'); w(12, 'fmt ');
+  v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 1, true);
+  v.setUint32(24, rate, true); v.setUint32(28, rate * 2, true); v.setUint16(32, 2, true); v.setUint16(34, 16, true);
+  w(36, 'data'); v.setUint32(40, len, true);
+  let off = 44; for (const c of chunks) { u8.set(c, off); off += c.length; }
+  return new Blob([buf], { type: 'audio/wav' });
+}
+const b64ToBytes = b => { const bin = atob(b); const out = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i); return out; };
+
 const SYNTH = {
+  // Gemini TTS en streaming: la frase completa llega en menos de un segundo.
+  async gemini(p, text, voice, signal) {
+    const t = PROVIDER_TYPES.gemini;
+    const models = [p.model || t.model, ...t.models.filter(m => m !== (p.model || t.model))];
+    let lastErr;
+    for (const model of models) {
+      const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:streamGenerateContent?alt=sse`, {
+        method: 'POST', signal,
+        headers: { 'x-goog-api-key': p.key, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ contents: [{ parts: [{ text }] }], generationConfig: { responseModalities: ['AUDIO'], speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: voice } } } } }),
+      });
+      // Cada modelo tiene su propio cupo: si uno está saturado (429) o no existe, se prueba el siguiente.
+      if (res.status === 404 || res.status === 400 || res.status === 429) { lastErr = res.status; continue; }
+      if (!res.ok) await failFrom(res, 'gemini');
+      if (lastErr !== 429 && model !== p.model) { p.model = model; saveSettings(); }
+      const chunks = []; let rate = 24000, wav = null;
+      const reader = res.body.getReader(), dec = new TextDecoder(); let buf = '';
+      for (;;) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        buf += dec.decode(value, { stream: true });
+        let i;
+        while ((i = buf.indexOf('\n')) >= 0) {
+          const line = buf.slice(0, i).trim(); buf = buf.slice(i + 1);
+          if (!line.startsWith('data:')) continue;
+          let d; try { d = JSON.parse(line.slice(5)); } catch (e) { continue; }
+          for (const part of ((d.candidates || [])[0]?.content?.parts || [])) {
+            const inl = part.inlineData; if (!inl || !inl.data) continue;
+            const mt = inl.mimeType || '';
+            if (mt.includes('wav')) { wav = b64ToBytes(inl.data); continue; }
+            const m = mt.match(/rate=(\d+)/); if (m) rate = +m[1];
+            chunks.push(b64ToBytes(inl.data));
+          }
+        }
+      }
+      if (wav) return new Blob([wav], { type: 'audio/wav' });
+      if (!chunks.length) throw new TtsError('transient', 'sin audio');
+      return pcmToWav(chunks, rate);
+    }
+    throw new TtsError(lastErr === 429 ? 'rate' : 'auth', lastErr === 429 ? 429 : `modelo no disponible (${lastErr})`);
+  },
   async elevenlabs(p, text, voice, signal) {
     const res = await fetch(`https://api.elevenlabs.io/v1/text-to-speech/${encodeURIComponent(voice)}?output_format=mp3_44100_64`, {
       method: 'POST', signal,
@@ -168,7 +229,7 @@ export function hasNaturalVoice() { return activeProviders().length > 0; }
 
 // Devuelve {url} con audio natural, o {text} para que suene con la voz del navegador.
 export async function synth(text, tutor, signal) {
-  const clean = text.replace(/\s+/g, ' ').trim();
+  const clean = text.replace(/\*+/g, '').replace(/\s+/g, ' ').trim();
   if (!clean) return null;
   const ck = cacheKey(tutor.id, clean);
   const hit = await cacheGet(ck);
@@ -222,9 +283,14 @@ function splitSentences(text, final) {
   return { parts: out, consumed: final ? text.length : last };
 }
 
+// Gemini gratuito admite pocas peticiones por minuto: con él se pide la respuesta entera de una vez
+// (llega en ~1 s) en lugar de frase por frase, y no se pregenera audio.
+const lowRpm = () => { const a = activeProviders(); return a.length > 0 && a[0].type === 'gemini'; };
+
 export function createSpeaker({ tutor, level, onStart, onEnd }) {
   const queue = createQueue({ tutor, level, onStart, onEnd });
   const ac = new AbortController();
+  const whole = lowRpm();
   let consumed = 0, buffer = '';
   const enqueue = (s) => {
     const txt = s.trim();
@@ -235,6 +301,7 @@ export function createSpeaker({ tutor, level, onStart, onEnd }) {
     // textSoFar: todo el texto alemán recibido hasta ahora.
     feed(textSoFar) {
       buffer = textSoFar;
+      if (whole) return;
       const { parts, consumed: c } = splitSentences(buffer.slice(consumed), false);
       parts.forEach(enqueue);
       consumed += c;
@@ -261,7 +328,7 @@ export function sayText(text, tutor, level, hooks = {}) {
 
 // Pregenera audio en segundo plano (apertura y vocabulario de la lección).
 export function prefetch(texts, tutor) {
-  if (!hasNaturalVoice()) return;
+  if (!hasNaturalVoice() || lowRpm()) return;
   texts.filter(Boolean).slice(0, 10).forEach((t, i) => setTimeout(() => synth(t, tutor).then(c => { if (c && c.url) URL.revokeObjectURL(c.url); }).catch(() => {}), i * 250));
 }
 
@@ -272,9 +339,12 @@ export function saveProviders() { saveSettings(); }
 export function detectKeyType(raw) {
   const k = (raw || '').trim();
   if (/^sk-ant-/.test(k)) return 'anthropic';
+  if (/^(AIza[0-9A-Za-z_-]{30,}|AQ\.[0-9A-Za-z_.-]{20,})$/.test(k)) return 'gemini';
+  if (/^nvapi-[A-Za-z0-9_-]{20,}$/.test(k)) return 'nvidia';
+  if (/^cf[a-z]{0,3}_[A-Za-z0-9_-]{20,}$/.test(k)) return 'cloudflare';
+  if (/^[a-f0-9]{32}\.[A-Za-z0-9]{10,}$/.test(k)) return 'zai';
   if (/^sk_[a-f0-9]{40,}$/i.test(k)) return 'elevenlabs';
   if (/^sk-(proj-|svcacct-|admin-)?[A-Za-z0-9_-]{20,}$/.test(k)) return 'openai';
-  if (/^AIza[0-9A-Za-z_-]{30,}$/.test(k)) return 'google';
   if (/^[a-f0-9]{32}$/i.test(k) || /^[A-Za-z0-9]{84}$/.test(k)) return 'azure';
   return null;
 }
