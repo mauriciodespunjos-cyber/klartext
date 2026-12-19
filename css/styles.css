@@ -344,3 +344,8 @@ main{padding:22px 18px 112px}
 .toast{border-radius:14px; box-shadow:var(--shadow-lg)}
 .notice{border-radius:16px}
 .free{border-radius:22px; box-shadow:var(--shadow)}
+.resume{display:flex; align-items:center; gap:8px; margin:0 16px 8px; padding:10px 12px; background:var(--blue-soft); border-radius:16px; font-size:14.5px}
+.resume span{flex:1}
+.mini.yellow{background:var(--yellow); color:#1B2030; font-weight:700}
+.mini svg{width:16px; height:16px; flex:none}
+.resume .mini{white-space:nowrap}

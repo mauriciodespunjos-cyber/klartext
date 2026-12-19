@@ -40,19 +40,22 @@ export function listen({ onStart, onInterim, onFinal, onReject, onError, onEnd, 
   rec.interimResults = true;
   rec.continuous = false;
   rec.maxAlternatives = 1;
-  let finalText = '', conf = 0, heard = false, ended = false, silenceTimer = null;
+  let finalText = '', lastInterim = '', conf = 0, heard = false, ended = false, silenceTimer = null, hardTimer = null;
   const h = {
     stop() { try { rec.stop(); } catch (e) {} },
     abort() { try { rec.abort(); } catch (e) {} cleanup(); },
   };
   function cleanup() {
     if (ended) return;
-    ended = true; clearTimeout(silenceTimer);
+    ended = true; clearTimeout(silenceTimer); clearTimeout(hardTimer);
     if (active === h) active = null;
     onEnd && onEnd();
   }
   rec.onstart = () => {
+    started = true; clearTimeout(startTimer);
     onStart && onStart();
+    // Tope de seguridad: algunos Android nunca avisan del final; a los 30 s se cierra y se procesa lo oído.
+    hardTimer = setTimeout(() => { try { rec.stop(); } catch (e) {} setTimeout(() => { if (!ended) rec.onend(); }, 1500); }, 30000);
     silenceTimer = setTimeout(() => { if (!heard) { try { rec.abort(); } catch (e) {} onError && onError('no-speech'); cleanup(); } }, silenceMs);
   };
   rec.onresult = (e) => {
@@ -63,12 +66,14 @@ export function listen({ onStart, onInterim, onFinal, onReject, onError, onEnd, 
       if (r.isFinal) { finalText += r[0].transcript; conf = r[0].confidence; }
       else interim += r[0].transcript;
     }
+    lastInterim = interim.trim();
     onInterim && onInterim((finalText + ' ' + interim).trim());
   };
   rec.onerror = (e) => { const c = e && e.error; if (c !== 'aborted') onError && onError(c || 'error'); cleanup(); };
   rec.onend = () => {
     if (!ended) {
-      const t = finalText.trim();
+      // En algunos Android el reconocimiento termina sin marcar el resultado como final: se usa el último parcial.
+      const t = (finalText.trim() || lastInterim);
       if (t) {
         const why = rejectReason(t, conf, lastTutor);
         if (why) onReject && onReject(why, t); else onFinal && onFinal(t);
@@ -76,7 +81,9 @@ export function listen({ onStart, onInterim, onFinal, onReject, onError, onEnd, 
     }
     cleanup();
   };
-  try { rec.start(); } catch (e) { onError && onError('start-failed'); cleanup(); return null; }
+  let started = false;
+  const startTimer = setTimeout(() => { if (!started && !ended) { try { rec.abort(); } catch (e) {} onError && onError('start-timeout'); cleanup(); } }, 5000);
+  try { rec.start(); } catch (e) { clearTimeout(startTimer); onError && onError('start-failed'); cleanup(); return null; }
   active = h;
   return h;
 }

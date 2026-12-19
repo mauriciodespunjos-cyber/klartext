@@ -31,6 +31,9 @@ export function unlockAudio() {
   } catch (e) { /* sin WebAudio: se usa el volumen normal del elemento */ }
 }
 
+// Al volver a la app, Android puede haber suspendido el audio.
+export function resumeAudio() { try { if (ctx && ctx.state !== 'running') ctx.resume().catch(() => {}); } catch (e) {} }
+
 export function applyVolume() {
   const v = Math.max(0.2, Math.min(1.5, settings.volume || 1));
   if (gain) gain.gain.value = v; else if (el) el.volume = Math.min(1, v);
@@ -43,6 +46,7 @@ if ('speechSynthesis' in window) { loadVoices(); try { speechSynthesis.onvoicesc
 function playUrl(url, signal) {
   return new Promise((resolve) => {
     if (!el) unlockAudio();
+    resumeAudio();
     const done = () => { el.onended = el.onerror = null; resolve(); };
     el.onended = done; el.onerror = done;
     if (signal) signal.addEventListener('abort', () => { try { el.pause(); } catch (e) {} done(); }, { once: true });

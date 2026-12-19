@@ -3,7 +3,7 @@ import { TUTORS, GOALS, TYPE_LABEL, LEVELS, CURRICULUM, DAILY, INTERESTS, SCENAR
 import { S, save, resetState, replaceState, settings, saveSettings, today, yesterday, addDays, streakNow, todayCount, dailyTarget, prepKey, getPrep, putPrep, diag, logDiag } from './store.js';
 import { streamText, askJSON, errorText, warmUp, llmStatus, resetLlmStatus, hasLlm, LLM_TYPES, newLlmProvider, testLlm } from './llm.js';
 import { PROVIDER_TYPES, newProvider, providerStatus, resetProvider, testProvider, createSpeaker, sayText, prefetch, hasNaturalVoice, detectKeyType, findAzureRegion, probeUnknownKey } from './tts.js';
-import { unlockAudio, applyVolume, stopSpeaking, isSpeaking } from './audio.js';
+import { unlockAudio, applyVolume, stopSpeaking, isSpeaking, resumeAudio } from './audio.js';
 import { listen, stopListening, sttSupported, isListening } from './stt.js';
 import { $, esc, toast, confirmDialog, ICON, avatar, wordify } from './ui.js';
 
@@ -78,12 +78,12 @@ function renderOnboarding() {
 }
 
 /* ============ SHELL ============ */
-let tab = 'path';
+let tab = (() => { try { return localStorage.getItem('klartext.tab') || 'path'; } catch (e) { return 'path'; } })();
 function render() {
   if (!st.onboarded) { renderOnboarding(); return; }
   const tabs = [['path', 'Ruta', ICON.path], ['practice', 'Práctica', ICON.chat], ['vocab', 'Vocabulario', ICON.book], ['me', 'Perfil', ICON.user]];
   app.innerHTML = `<main id="main"></main><nav class="tabs" aria-label="Secciones"><div class="tabs-in">${tabs.map(([k, l, i]) => `<button class="tab" data-tab="${k}" ${tab === k ? 'aria-current="page"' : ''}>${i}<span>${l}</span></button>`).join('')}</div></nav>`;
-  app.querySelectorAll('[data-tab]').forEach(b => b.onclick = () => { tab = b.dataset.tab; render(); });
+  app.querySelectorAll('[data-tab]').forEach(b => b.onclick = () => { tab = b.dataset.tab; try { localStorage.setItem('klartext.tab', tab); } catch (e) {} render(); });
   ({ path: renderPath, practice: renderPractice, vocab: renderVocab, me: renderMe })[tab]();
 }
 function keysBanner() {
@@ -146,8 +146,8 @@ function closeScreen() {
   const s = $('#screen'); if (s) s.remove();
   const p = $('.pop'); if (p) p.remove();
   document.querySelectorAll('.sheet-bg').forEach(x => x.remove());
-  if (chat) { chat.closed = true; if (chat.abort) chat.abort.abort(); }
-  call.active = false;
+  if (chat) { chat.closed = true; if (chat.abort) chat.abort.abort(); clearSession(); }
+  call.active = false; clearInterval(call.watch);
   stopListening(); stopSpeech();
 }
 
@@ -271,11 +271,11 @@ function renderIntro() {
 let chat = null;
 const target = () => ({ B1: 8, B2: 9, C1: 10 }[st.level] || 8);
 
-function startChat(callMode) {
-  unlockAudio();
+function startChat(callMode, restored = null) {
+  if (!restored) unlockAudio();
   const p = lesson.prep, t = tutor();
   closeScreen(); // cierra la pantalla anterior antes de crear la conversación nueva
-  const newChat = {
+  const newChat = restored || {
     turns: [{ role: 'user', content: '[Empieza la clase]' }, { role: 'assistant', content: p.opening.de }],
     items: [{ kind: 'tut', de: p.opening.de, es: p.opening.es, showTr: st.level === 'A1' }],
     hint: p.opening.hint_de, userN: 0, busy: false, done: false, started: Date.now(), feedback: [], lastTutor: p.opening.de,
@@ -308,8 +308,42 @@ function startChat(callMode) {
   $('#callBtn').onclick = () => openCall();
   $('#mic').onclick = micTap;
   drawChat(true);
-  if (callMode) openCall(true);
+  if (restored) showResume(restored.inCall);
+  else if (callMode) openCall(true);
   else speak(p.opening.de);
+}
+
+/* ============ SEGUIR DONDE LO DEJASTE ============ */
+// Android puede cerrar la app al pasar a otra. La lección en curso se guarda en el teléfono
+// y, al volver, la conversación aparece tal como estaba.
+const SESSION_KEY = 'klartext.session.v1';
+function saveSession() {
+  if (!chat || chat.closed || !lesson || !lesson.prep) return;
+  try {
+    const c = { ...chat, inCall: !!(call.active), items: chat.items.filter(i => i.kind !== 'err').map(({ node, dirty, ...rest }) => ({ ...rest, streaming: false })) };
+    delete c.abort; delete c.closed; c.busy = false;
+    localStorage.setItem(SESSION_KEY, JSON.stringify({ at: Date.now(), tab, lesson, chat: c }));
+  } catch (e) {}
+}
+function clearSession() { try { localStorage.removeItem(SESSION_KEY); } catch (e) {} }
+function restoreSession() {
+  let s = null;
+  try { s = JSON.parse(localStorage.getItem(SESSION_KEY) || 'null'); } catch (e) {}
+  if (!s || !s.lesson || !s.chat || Date.now() - s.at > 6 * 3600e3) { clearSession(); return false; }
+  // Quita una respuesta del alumno que quedó sin contestar, para poder repetirla.
+  const items = s.chat.items.filter(i => i.kind !== 'me' || i.text);
+  lesson = s.lesson; if (s.tab) tab = s.tab;
+  startChat(false, { ...s.chat, items });
+  return true;
+}
+function showResume(wasCall) {
+  const box = $('#hintBox'); if (!box) return;
+  box.innerHTML = `<div class="resume"><span>Seguimos donde lo dejaste.</span>${wasCall ? `<button class="mini yellow" id="resCall">${ICON.phone} Volver a la llamada</button>` : ''}<button class="mini" id="resX" aria-label="Cerrar aviso">${ICON.x}</button></div>`;
+  const rc = $('#resCall'); if (rc) rc.onclick = () => { box.innerHTML = ''; unlockAudio(); openCall(); };
+  $('#resX').onclick = () => { box.innerHTML = ''; };
+  // Si el último mensaje fue tuyo y no llegó respuesta, se vuelve a pedir.
+  const last = chat.turns[chat.turns.length - 1];
+  if (last && last.role === 'user' && chat.userN > 0) callTutor();
 }
 
 // Dibuja solo lo nuevo o lo que cambió (cada item guarda su propio nodo).
@@ -351,6 +385,7 @@ function drawChat(full = false) {
   if (chat.busy && !chat.items.some(x => x.streaming)) { const d = document.createElement('div'); d.className = 'typing'; d.textContent = `${tutor().name} está pensando…`; box.appendChild(d); }
   const pr = $('#prog'); if (pr) pr.style.width = Math.min(100, chat.userN / target() * 100) + '%';
   box.scrollTop = box.scrollHeight;
+  saveSession();
 }
 function rules() {
   const t = tutor(), p = lesson.prep, l = lesson;
@@ -476,6 +511,8 @@ async function callTutor() {
     myChat.items.push({ kind: 'err', text: errorText(e) });
     drawChat();
     setCallStatus('error', errorText(e));
+    const u = $('#callUndo');
+    if (u && call.active) { u.innerHTML = `<button class="mini" id="callRetry">Reintentar</button>`; $('#callRetry').onclick = () => { u.innerHTML = ''; myChat.items = myChat.items.filter(x => x.kind !== 'err'); drawChat(true); callTutor(); }; }
   }
   const inp = $('#inp'); if (inp) inp.oninput();
 }
@@ -517,7 +554,8 @@ function openCall(fromStart = false) {
   if ($('#call')) { restoreCall(); return; }
   if (!sttSupported) { toast('El modo llamada necesita reconocimiento de voz (Chrome en Android).', 4000); return; }
   unlockAudio();
-  call.active = true; call.paused = false; call.rejects = 0;
+  const micReady = primeMic();
+  call.active = true; call.paused = false; call.rejects = 0; call.noSpeech = 0; call.sending = false;
   const t = tutor();
   const el = document.createElement('div');
   el.className = 'call'; el.id = 'call';
@@ -547,11 +585,45 @@ function openCall(fromStart = false) {
   if (fromStart) {
     setCallText(chat.lastTutor);
     setCallStatus('speaking');
-    speak(chat.lastTutor, true, { onEnd: () => afterTutorSpoke(chat) });
-  } else if (!chat.busy && !isSpeaking()) startCallListening();
+    speak(chat.lastTutor, true, { onEnd: () => micReady.then(() => afterTutorSpoke(chat)) });
+  } else if (chat.busy) setCallStatus('thinking');
+  else {
+    // Si el tutor estaba hablando fuera de la llamada, se corta y se abre el micrófono.
+    if (isSpeaking()) stopSpeech();
+    setCallText(chat.lastTutor);
+    // Espera a soltar el micrófono de la prueba de permiso: si no, Android da "micrófono ocupado".
+    micReady.then(() => setTimeout(startCallListening, 250));
+  }
+  micReady.then(startWatchdog);
+}
+// Pide el permiso del micrófono con el toque del usuario (en Android, el primer permiso necesita un toque)
+// y lo suelta enseguida, para que el audio siga sonando como multimedia y no como llamada.
+async function primeMic() {
+  if (call.micOk || !navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) return;
+  if (navigator.permissions) { try { const q = await navigator.permissions.query({ name: 'microphone' }); if (q.state === 'granted') { call.micOk = true; return; } } catch (e) {} }
+  try {
+    const s = await navigator.mediaDevices.getUserMedia({ audio: true });
+    s.getTracks().forEach(t => t.stop());
+    call.micOk = true;
+  } catch (e) {
+    if (e && (e.name === 'NotAllowedError' || e.name === 'SecurityError')) setCallStatus('error', 'Klartext no tiene permiso para el micrófono. Toca el candado junto a la dirección › Permisos › Micrófono › Permitir.');
+  }
+}
+// Vigilante: si la llamada queda quieta (ni hablando, ni pensando, ni escuchando), vuelve a abrir el micrófono.
+function startWatchdog() {
+  clearInterval(call.watch);
+  let idle = 0;
+  call.watch = setInterval(() => {
+    if (!call.active) { clearInterval(call.watch); return; }
+    const el = $('#call');
+    const quiet = !call.paused && !call.sending && chat && !chat.busy && !isSpeaking() && !isListening() && document.visibilityState === 'visible';
+    const st8 = $('#callStatus') && $('#callStatus').dataset.s;
+    idle = quiet && st8 !== 'error' && el ? idle + 1 : 0;
+    if (idle >= 2) { idle = 0; startCallListening(); }
+  }, 1500);
 }
 function closeCall() {
-  call.active = false; clearTimeout(call.undoTimer);
+  call.active = false; clearTimeout(call.undoTimer); clearInterval(call.watch); call.sending = false;
   stopListening();
   const el = $('#call'); if (el) el.remove();
   const pill = $('#callPill'); if (pill) pill.remove();
@@ -604,16 +676,17 @@ function startCallListening() {
   if (!call.active || call.paused || !chat || chat.busy) return;
   listen({
     lastTutor: chat.lastTutor,
-    onStart: () => { setCallStatus('listening'); setCallText(''); },
+    onStart: () => { call.startFails = 0; call.capFails = 0; setCallStatus('listening'); setCallText(''); const u = $('#callUndo'); if (u) u.innerHTML = ''; },
     onInterim: (t) => setCallText(t),
     onFinal: (t) => {
-      call.rejects = 0;
+      call.rejects = 0; call.noSpeech = 0;
       setCallText(t);
       if (!settings.autoSendCall) { sendText(t); return; }
+      call.sending = true;
       // Se envía solo, con 1,5 s para deshacer si el reconocimiento escribió algo que no dijiste.
       const u = $('#callUndo');
-      if (u) { u.innerHTML = `<button class="mini" id="undoBtn">Deshacer</button>`; $('#undoBtn').onclick = () => { clearTimeout(call.undoTimer); u.innerHTML = ''; setCallText(''); startCallListening(); }; }
-      call.undoTimer = setTimeout(() => { if (u) u.innerHTML = ''; if (call.active) sendText(t); }, 1500);
+      if (u) { u.innerHTML = `<button class="mini" id="undoBtn">Deshacer</button>`; $('#undoBtn').onclick = () => { clearTimeout(call.undoTimer); call.sending = false; u.innerHTML = ''; setCallText(''); startCallListening(); }; }
+      call.undoTimer = setTimeout(() => { call.sending = false; if (u) u.innerHTML = ''; if (call.active) sendText(t); }, 1500);
     },
     onReject: (why) => {
       call.rejects++;
@@ -622,9 +695,14 @@ function startCallListening() {
       setTimeout(startCallListening, 700);
     },
     onError: (c) => {
-      if (c === 'no-speech') pauseCall('¿Sigues ahí?');
+      // Silencio: se vuelve a escuchar dos veces (para pensar la respuesta) antes de pausar.
+      if (c === 'no-speech') { if ((call.noSpeech = (call.noSpeech || 0) + 1) <= 2) setTimeout(startCallListening, 300); else { call.noSpeech = 0; pauseCall('¿Sigues ahí? Toca Seguir cuando quieras hablar.'); } }
+      else if (c === 'network') setCallStatus('error', 'El reconocimiento de voz necesita internet. Revisa la conexión y toca Pausa › Seguir.');
+      else if (c === 'audio-capture' && (call.capFails = (call.capFails || 0) + 1) <= 2) setTimeout(startCallListening, 1000);
+      else if (c === 'audio-capture') setCallStatus('error', 'Otra app está usando el micrófono. Ciérrala y toca Pausa › Seguir.');
       else if (c === 'not-allowed' || c === 'service-not-allowed') setCallStatus('error', 'Permite el micrófono para Klartext en los ajustes del navegador.');
-      else if (c === 'speaking') { /* el tutor aún habla: afterTutorSpoke volverá a intentarlo */ }
+      else if (c === 'speaking') setTimeout(startCallListening, 600);
+      else if (c === 'start-timeout' || c === 'start-failed') { if ((call.startFails = (call.startFails || 0) + 1) <= 2) setTimeout(startCallListening, 800); else { call.startFails = 0; setCallStatus('error', 'El micrófono no arranca. Comprueba que Chrome tiene permiso de micrófono y que la app de Google está instalada; luego toca Pausa › Seguir.'); } }
       else setCallStatus('error', 'El micrófono falló. Toca Pausa y luego Seguir.');
     },
   });
@@ -963,6 +1041,12 @@ function bindInstall() { const b = $('#installBtn'); if (b) b.onclick = doInstal
 /* ============ ARRANQUE ============ */
 warmUp();
 render();
+restoreSession();
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'hidden') { saveSession(); try { localStorage.setItem('klartext.tab', tab); } catch (e) {} }
+  else resumeAudio();
+});
+window.addEventListener('pagehide', saveSession);
 setupFromLink();
 window.addEventListener('hashchange', setupFromLink);
 if ('serviceWorker' in navigator) window.addEventListener('load', () => navigator.serviceWorker.register('./sw.js').catch(() => {}));
