@@ -756,7 +756,7 @@ function drawSettings() {
       ? `<h3 class="good">✓ Tus claves ya están instaladas</h3><p class="muted small" style="margin:0">No tienes que pegar nada. Abajo ves cada servicio y si funciona.</p><details style="margin-top:10px"><summary class="small">Añadir otra clave (opcional)</summary>`
       : `<h3>Añadir una clave</h3>`}
       <p class="muted small" style="margin:8px 0">Pega una o varias claves a la vez (una por línea): la app reconoce de qué servicio es cada una y la prueba. Solo hace falta hacerlo una vez; quedan guardadas en este teléfono.</p>
-      <textarea id="newKey" class="field-in keys" rows="4" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="Pega aquí tus claves"></textarea>
+      <textarea id="newKey" class="field-in keys" rows="4" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="Pega aquí tus claves o el enlace de configuración"></textarea>
       <button class="btn" id="addKey" style="margin-top:10px">Añadir y probar</button>${hasLlm() ? '</details>' : ''}
       <p id="addMsg" class="small" style="margin:8px 0 0" role="status"></p></div>
 
@@ -821,6 +821,9 @@ function drawSettings() {
 // Acepta varias claves pegadas juntas (separadas por líneas, espacios o comas) y las añade una a una.
 async function addKeyFlow() {
   const inp = $('#newKey');
+  // También acepta el enlace privado de configuración pegado entero (aunque venga partido en varias líneas).
+  const fromLink = decodeSetup(inp.value);
+  if (fromLink) inp.value = (fromLink.k || []).join('\n');
   const keys = [...new Set(inp.value.split(/[\s,;]+/).map(k => k.trim().replace(/^["']|["']$/g, '')).filter(k => k.length >= 20))];
   if (!keys.length) { $('#addMsg').textContent = 'No encuentro ninguna clave en el texto pegado.'; return; }
   const results = [];
@@ -869,12 +872,19 @@ async function addOneKey(key, quiet = false) {
 
 // Enlace privado de configuración: …/#setup=<datos>. Lo que va tras "#" nunca llega al servidor.
 // Instala las claves en este teléfono y borra el enlace de la barra de direcciones.
+function decodeSetup(text) {
+  const i = text.indexOf('setup=');
+  if (i < 0) return null;
+  const b64 = text.slice(i + 6).replace(/\s+/g, '').match(/^[A-Za-z0-9_-]+/);
+  if (!b64) return null;
+  try { return JSON.parse(decodeURIComponent(escape(atob(b64[0].replace(/-/g, '+').replace(/_/g, '/'))))); } catch (e) { return null; }
+}
 async function setupFromLink() {
   const h = location.hash;
   if (!h.startsWith('#setup=')) return;
   history.replaceState(null, '', location.pathname + location.search);
-  let data;
-  try { data = JSON.parse(decodeURIComponent(escape(atob(h.slice(7).replace(/-/g, '+').replace(/_/g, '/'))))); } catch (e) { toast('El enlace de configuración no es válido.'); return; }
+  const data = decodeSetup(h);
+  if (!data) { toast('El enlace de configuración no es válido.'); return; }
   const keys = (data.k || []).filter(Boolean);
   // Primero se guardan todas (instantáneo); las pruebas de velocidad van después, sin bloquear.
   const known = keys.filter(k => detectKeyType(k));

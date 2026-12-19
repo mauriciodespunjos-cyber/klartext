@@ -1,6 +1,6 @@
 // Service worker: guarda la app en el teléfono para que abra al instante.
 // Solo cachea los archivos propios; las llamadas a las APIs nunca pasan por aquí.
-const VERSION = 'klartext-v4';
+const VERSION = 'klartext-v5';
 const SHELL = ['./', 'index.html', 'css/styles.css', 'js/app.js', 'js/data.js', 'js/store.js', 'js/llm.js', 'js/tts.js', 'js/audio.js', 'js/stt.js', 'js/ui.js', 'js/vendor/anthropic-sdk-1.17.0.mjs', 'manifest.webmanifest', 'icons/icon.svg', 'icons/icon-192.png'];
 
 self.addEventListener('install', e => {
