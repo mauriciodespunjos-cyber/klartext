@@ -2,6 +2,7 @@
 // NVIDIA, Z.AI, Cloudflare). Streaming, tiempo límite y reintento: si un servicio se agota o falla,
 // se pasa al siguiente en la misma petición.
 import { settings, saveSettings } from './store.js';
+import { isNative, nativeFetch } from './native.js';
 
 export const LLM_TYPES = {
   gemini:     { label: 'Google AI Studio (Gemini)', models: ['gemini-3.5-flash-lite', 'gemini-flash-lite-latest'] }, // gemini-flash-latest se quitó: tarda hasta 35 s y su razonamiento dejaba respuestas vacías
@@ -157,7 +158,7 @@ const ADAPTERS = {
     if (o.json) body.response_format = { type: 'json_object' };
     let res;
     try {
-      res = await fetch(url, { method: 'POST', signal: o.signal, headers: { Authorization: `Bearer ${p.key}`, 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+      res = await (isNative ? nativeFetch : fetch)(url, { method: 'POST', signal: o.signal, headers: { Authorization: `Bearer ${p.key}`, 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
     } catch (e) {
       if (o.signal && o.signal.aborted) throw e;
       throw new ProvError('unreachable'); // normalmente CORS: el servicio no acepta llamadas desde el navegador
@@ -241,6 +242,28 @@ export async function askJSON({ system, prompt, schema, maxTokens = 1200, signal
   const m = (text || '').match(/\{[\s\S]*\}/);
   if (!m) throw new TutorError('invalid_json');
   try { return JSON.parse(m[0]); } catch (e) { throw new TutorError('invalid_json'); }
+}
+
+// Transcribe lo que dijiste cuando el reconocimiento de Android no responde (solo en la app Android).
+export const canTranscribe = () => usable().some(p => p.type === 'gemini');
+export async function transcribe(wavB64) {
+  for (const p of usable().filter(x => x.type === 'gemini')) for (const model of LLM_TYPES.gemini.models) {
+    try {
+      const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`, {
+        method: 'POST', signal: AbortSignal.timeout(9000),
+        headers: { 'x-goog-api-key': p.key, 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          contents: [{ parts: [{ inlineData: { mimeType: 'audio/wav', data: wavB64 } }, { text: 'Transcribe literalmente lo que se dice en alemán en este audio, con los errores que tenga. No traduzcas, no corrijas, no completes ni añadas nada. Si no se oye ninguna voz clara, responde solo: [LEER]' }] }],
+          generationConfig: { maxOutputTokens: 300, temperature: 0, ...(model.includes('flash-lite') ? { thinkingConfig: { thinkingLevel: 'minimal' } } : {}) },
+        }),
+      });
+      if (!res.ok) continue;
+      const d = await res.json();
+      const t = ((d.candidates || [])[0]?.content?.parts || []).filter(x => x.text && !x.thought).map(x => x.text).join('').trim();
+      return /\[LEER\]/i.test(t) ? '' : t;
+    } catch (e) { /* siguiente modelo */ }
+  }
+  throw new TutorError('timeout');
 }
 
 // Prueba un servicio concreto desde Ajustes.

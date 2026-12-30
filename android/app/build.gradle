@@ -1,0 +1,29 @@
+plugins { id 'com.android.application' }
+
+// El número de versión sale de js/version.js: la web y la app Android siempre llevan el mismo.
+def web = rootProject.file('..')
+def ver = (new File(web, 'js/version.js').text =~ /APP_VERSION = '([\d.]+)'/)[0][1]
+def (vMaj, vMin, vPat) = ver.tokenize('.')*.toInteger()
+
+android {
+    namespace 'app.klartext'
+    compileSdk 36
+    defaultConfig {
+        applicationId 'app.klartext'
+        minSdk 26
+        targetSdk 35
+        versionCode vMaj * 10000 + vMin * 100 + vPat
+        versionName ver
+    }
+    buildFeatures { buildConfig true }
+    compileOptions { sourceCompatibility JavaVersion.VERSION_17; targetCompatibility JavaVersion.VERSION_17 }
+    lint { abortOnError true; checkReleaseBuilds false }
+}
+
+// La interfaz es la misma que la de la web: se copia dentro de la app al compilar.
+def copyWeb = tasks.register('copyWeb', Sync) {
+    from(web) { include 'index.html', 'css/**', 'js/**', 'icons/**' }
+    into layout.buildDirectory.dir('web/www')
+}
+android.sourceSets.main.assets.srcDir layout.buildDirectory.dir('web')
+tasks.named('preBuild') { dependsOn copyWeb }
