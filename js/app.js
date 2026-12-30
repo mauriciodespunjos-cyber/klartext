@@ -6,6 +6,8 @@ import { PROVIDER_TYPES, newProvider, providerStatus, resetProvider, testProvide
 import { unlockAudio, applyVolume, stopSpeaking, isSpeaking, resumeAudio } from './audio.js';
 import { listen, stopListening, sttSupported, isListening } from './stt.js';
 import { APP_VERSION } from './version.js';
+import { isNative, native, onNative, askMic } from './native.js';
+import { packAll, unpack, applyAll, appLink, WEB_URL } from './transfer.js';
 import { $, esc, toast, confirmDialog, ICON, avatar, wordify } from './ui.js';
 
 let st = S; // referencia viva al estado (se reemplaza al borrar el progreso)
@@ -64,12 +66,14 @@ function renderOnboarding() {
   }
   app.innerHTML = `<main><div class="ob">${steps}${body}<div class="ob-foot">
     <button class="btn" id="obNext" ${canNext ? '' : 'disabled'}>${nextLabel}</button>
-    ${s > 0 ? `<button class="btn ghost" id="obBack" style="margin-top:8px">Atrás</button>` : ''}</div></div></main>`;
+    ${s === 0 && isNative ? `<button class="btn ghost" id="obWeb" style="margin-top:8px">Traer mi progreso de la web</button><button class="btn ghost" id="obPaste" style="margin-top:8px">Pegar una copia de mi progreso</button>` : ''}${s > 0 ? `<button class="btn ghost" id="obBack" style="margin-top:8px">Atrás</button>` : ''}</div></div></main>`;
   app.querySelectorAll('[data-goal]').forEach(b => b.onclick = () => { ob.goal = b.dataset.goal; renderOnboarding(); });
   app.querySelectorAll('[data-level]').forEach(b => b.onclick = () => { ob.level = b.dataset.level; renderOnboarding(); });
   app.querySelectorAll('[data-daily]').forEach(b => b.onclick = () => { ob.daily = +b.dataset.daily; renderOnboarding(); });
   app.querySelectorAll('[data-int]').forEach(b => b.onclick = () => { const i = b.dataset.int; ob.interests = ob.interests.includes(i) ? ob.interests.filter(x => x !== i) : [...ob.interests, i]; b.setAttribute('aria-pressed', ob.interests.includes(i)); });
   app.querySelectorAll('[data-tutor]').forEach(b => b.onclick = () => { ob.tutor = b.dataset.tutor; renderOnboarding(); const prev = st.tutor; st.tutor = ob.tutor; speak('Hallo! Ich bin ' + TUTORS[ob.tutor].name + '.', true); st.tutor = prev; });
+  const op = $('#obPaste'); if (op) op.onclick = pasteBackup;
+  const ow = $('#obWeb'); if (ow) ow.onclick = () => native.browse(WEB_URL + '#exportar');
   $('#obNext').onclick = () => {
     if (s < 5) { ob.step++; renderOnboarding(); return; }
     Object.assign(st, { goal: ob.goal, level: ob.level, daily: ob.daily, interests: ob.interests, tutor: ob.tutor, onboarded: true }); save();
@@ -148,6 +152,7 @@ function closeScreen() {
   const p = $('.pop'); if (p) p.remove();
   document.querySelectorAll('.sheet-bg').forEach(x => x.remove());
   if (chat) { chat.closed = true; if (chat.abort) chat.abort.abort(); clearSession(); }
+  if (call.active && isNative) native.endCall();
   call.active = false; clearInterval(call.watch); keepScreenOn(false);
   stopListening(); stopSpeech();
 }
@@ -626,6 +631,7 @@ function openCall(fromStart = false) {
 // que una app web use el micrófono, así que se evita que se apague sola.
 let wakeLock = null;
 async function keepScreenOn(on) {
+  if (isNative) return; // la app Android sigue escuchando con la pantalla bloqueada
   try {
     if (!on) { if (wakeLock) await wakeLock.release(); wakeLock = null; return; }
     if ('wakeLock' in navigator && !wakeLock) { wakeLock = await navigator.wakeLock.request('screen'); wakeLock.addEventListener('release', () => { wakeLock = null; }); }
@@ -634,6 +640,11 @@ async function keepScreenOn(on) {
 // Pide el permiso del micrófono con el toque del usuario (en Android, el primer permiso necesita un toque)
 // y lo suelta enseguida, para que el audio siga sonando como multimedia y no como llamada.
 async function primeMic() {
+  if (isNative) {
+    if (await askMic()) { if (call.active) native.startCall(`En clase con ${tutor().name}`); }
+    else setCallStatus('error', 'Klartext no tiene permiso para el micrófono. Actívalo en Ajustes del teléfono › Aplicaciones › Klartext › Permisos.');
+    return;
+  }
   if (call.micOk || !navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) return;
   if (navigator.permissions) { try { const q = await navigator.permissions.query({ name: 'microphone' }); if (q.state === 'granted') { call.micOk = true; return; } } catch (e) {} }
   try {
@@ -658,6 +669,7 @@ function startWatchdog() {
   }, 1500);
 }
 function closeCall() {
+  if (isNative) native.endCall();
   keepScreenOn(false);
   call.active = false; clearTimeout(call.undoTimer); clearInterval(call.watch); call.sending = false;
   stopListening();
@@ -715,8 +727,10 @@ function undoLast() {
 function setCallStatus(s, extra) {
   call.status = s;
   const el = $('#callStatus'); if (!el) return;
+  const was = el.textContent;
   el.textContent = { thinking: `${tutor().name} está pensando…`, speaking: `${tutor().name} está hablando`, listening: 'Te escucho… habla en alemán', paused: 'En pausa. Toca Seguir cuando quieras.', error: extra || 'Algo falló.', idle: '' }[s] || '';
   el.dataset.s = s;
+  if (isNative && call.active && el.textContent !== was) native.callState(el.textContent, call.paused);
 }
 function setCallText(t) { const el = $('#callText'); if (el && call.active) el.textContent = t || ''; }
 function afterTutorSpoke(c) {
@@ -750,7 +764,11 @@ function startCallListening() {
     },
     onError: (c) => {
       // Silencio: se vuelve a escuchar dos veces (para pensar la respuesta) antes de pausar.
-      if (c === 'no-speech') { if ((call.noSpeech = (call.noSpeech || 0) + 1) <= 2) setTimeout(startCallListening, 300); else { call.noSpeech = 0; pauseCall('¿Sigues ahí? Toca Seguir cuando quieras hablar.'); } }
+      if (c === 'no-speech') {
+        call.noSpeech = (call.noSpeech || 0) + 1;
+        // Con la pantalla bloqueada no ves los avisos: el tutor repite su pregunta en voz alta antes de rendirse.
+        if (isNative && call.noSpeech === 2 && chat.lastTutor) { setCallStatus('speaking'); const c0 = chat; speak(chat.lastTutor, true, { onEnd: () => afterTutorSpoke(c0) }); }
+        else if (call.noSpeech <= (isNative ? 5 : 2)) setTimeout(startCallListening, 300); else { call.noSpeech = 0; pauseCall('¿Sigues ahí? Toca Seguir cuando quieras hablar.'); } }
       else if (c === 'network') setCallStatus('error', 'El reconocimiento de voz necesita internet. Revisa la conexión y toca Pausa › Seguir.');
       else if (c === 'audio-capture' && (call.capFails = (call.capFails || 0) + 1) <= 2) setTimeout(startCallListening, 1000);
       else if (c === 'audio-capture') setCallStatus('error', 'Otra app está usando el micrófono. Ciérrala y toca Pausa › Seguir.');
@@ -891,7 +909,7 @@ function renderMe() {
   $('#sVol').onchange = () => speak('So klinge ich jetzt.', true);
   $('#sRate').onchange = e => { settings.rate = +e.target.value; saveSettings(); speak('So schnell spreche ich jetzt.', true); };
   $('#main').querySelectorAll('[data-int]').forEach(b => b.onclick = () => { const i = b.dataset.int; st.interests = st.interests.includes(i) ? st.interests.filter(x => x !== i) : [...st.interests, i]; save(); b.setAttribute('aria-pressed', st.interests.includes(i)); });
-  $('#bkCopy').onclick = async () => { try { await navigator.clipboard.writeText(JSON.stringify(st)); toast('Progreso copiado'); } catch (e) { toast('No se pudo copiar'); } };
+  $('#bkCopy').onclick = async () => { try { if (isNative) native.copy(JSON.stringify(st)); else await navigator.clipboard.writeText(JSON.stringify(st)); toast('Progreso copiado'); } catch (e) { toast('No se pudo copiar'); } };
   $('#bkPaste').onclick = () => pasteBackup();
   $('#reset').onclick = async () => {
     if (await confirmDialog({ title: '¿Borrar todo tu progreso?', text: 'Se borran racha, lecciones, vocabulario y ajustes de aprendizaje. Tus claves se mantienen.', ok: 'Borrar todo', danger: true })) {
@@ -960,13 +978,14 @@ function drawSettings() {
       }).join('') : '<p class="muted small" style="margin:0">Aún no hay voces naturales. Mientras tanto suena la voz del teléfono.</p>'}</div>
 
     <div class="card"><h3>Modo llamada</h3>
-      <p class="muted small" style="margin:0">Lo que dices se envía en cuanto terminas de hablar. Si el reconocimiento entendió algo que no dijiste, pulsa Deshacer en los 4 segundos siguientes. La pantalla se mantiene encendida durante la llamada.</p></div>
+      <p class="muted small" style="margin:0">Lo que dices se envía en cuanto terminas de hablar. Si el reconocimiento entendió algo que no dijiste, pulsa Deshacer en los 4 segundos siguientes. ${isNative ? 'Puedes bloquear la pantalla: la llamada sigue, y desde la notificación puedes pausar o colgar.' : 'La pantalla se mantiene encendida durante la llamada.'}</p>${isNative && !native.batteryOk() ? '<button class="mini" id="batt" style="margin-top:10px">Evitar que Android corte la llamada</button>' : ''}</div>
 
     <details class="card"><summary><b>Diagnóstico de velocidad</b></summary>
       ${diag.length ? `<table class="diag"><tr><th>Hora</th><th>Qué</th><th>1ª palabra</th><th>Voz</th><th>Total</th></tr>${diag.map(d => `<tr><td>${esc(d.at)}</td><td>${esc(d.what)}</td><td>${d.primeraPalabra ?? '—'}</td><td>${d.vozSonando ?? '—'}</td><td>${d.total ?? d.ms ?? '—'}</td></tr>`).join('')}</table><p class="muted small">Milisegundos. Meta: primera palabra &lt; 1500 y voz &lt; 2500.</p>` : '<p class="muted small">Aún no hay datos. Haz una lección y vuelve aquí.</p>'}
     </details>`;
 
   $('#addKey').onclick = addKeyFlow;
+  const bt = $('#batt'); if (bt) bt.onclick = () => native.askBattery();
   const L = settings.llmProviders;
   b.querySelectorAll('[data-lup]').forEach(x => x.onclick = () => { const i = +x.dataset.lup; [L[i - 1], L[i]] = [L[i], L[i - 1]]; saveSettings(); drawSettings(); });
   b.querySelectorAll('[data-len]').forEach(x => x.onclick = () => { const p = L[+x.dataset.len]; p.enabled = !p.enabled; saveSettings(); drawSettings(); });
@@ -1077,6 +1096,11 @@ const isInstalled = () => matchMedia('(display-mode: standalone)').matches || na
 window.addEventListener('beforeinstallprompt', e => { e.preventDefault(); installEvt = e; if (tab === 'path' || tab === 'me') render(); });
 window.addEventListener('appinstalled', () => { installEvt = null; toast('✓ Klartext instalada. Ábrela desde tu pantalla de inicio.', 5000); render(); });
 function installCard() {
+  if (isNative) return `<button class="install" id="fromWeb"><span class="ic">⬇️</span><span><b>Traer mi progreso de la web</b><span>Lecciones, racha, vocabulario y claves</span></span><span class="go">›</span></button>`;
+  if (/Android/i.test(navigator.userAgent)) return `<button class="install" id="toApp"><span class="ic">📲</span><span><b>Pasar todo a la app Android</b><span>Con la app instalada, lleva tu progreso y tus claves</span></span><span class="go">›</span></button>` + webInstallCard();
+  return webInstallCard();
+}
+function webInstallCard() {
   if (isInstalled()) return '';
   return `<button class="install" id="installBtn"><span class="ic">📲</span><span><b>Instalar en Android</b><span>Icono en tu pantalla de inicio, a pantalla completa</span></span><span class="go">›</span></button>`;
 }
@@ -1089,7 +1113,46 @@ async function doInstall() {
   }
   confirmDialog({ title: 'Instalar Klartext', text: 'En Chrome toca el menú ⋮ (arriba a la derecha) y elige «Instalar aplicación» o «Añadir a pantalla de inicio». Después la abres desde el icono, como cualquier app.', ok: 'Entendido', cancel: null });
 }
-function bindInstall() { const b = $('#installBtn'); if (b) b.onclick = doInstall; }
+// Web → app Android. El enlace lo abre la app instalada en este mismo teléfono; no pasa por ningún servidor.
+async function sendToApp() { saveSession(); location.href = appLink(await packAll()); }
+function exportSheet() {
+  confirmDialog({ title: 'Pasar todo a la app Android', text: 'Se copian tu progreso, tu vocabulario y tus claves a la app Klartext instalada en este teléfono. Aquí no se borra nada.', ok: 'Pasar ahora' }).then(ok => { if (ok) sendToApp(); });
+}
+function exportFromLink() { if (!isNative && location.hash === '#exportar') { history.replaceState(null, '', location.pathname); exportSheet(); } }
+async function importFromWeb() {
+  const packed = native.takeImport(); if (!packed) return;
+  const data = await unpack(packed);
+  if (!data) { toast('No se pudo leer el progreso de la web. Vuelve a intentarlo.', 5000); return; }
+  const n = Object.keys(JSON.parse(data['klartext.v1']).done || {}).length;
+  if (!await confirmDialog({ title: 'Traer tu progreso', text: `Llegan ${n} ${n === 1 ? 'lección completada' : 'lecciones completadas'}, tu vocabulario y tus claves.${st.onboarded ? ' Sustituye lo que haya ahora en esta app.' : ''}`, ok: 'Traer' })) return;
+  applyAll(data); clearSession(); location.reload();
+}
+// Botón Atrás de Android: cierra lo que esté encima. Devuelve false cuando ya no queda nada que cerrar.
+function goBack() {
+  const top = [...document.querySelectorAll('.sheet-bg, .pop')].pop();
+  if (top) { top.remove(); return true; }
+  const el = $('#call'); if (el && !el.hidden) { minimizeCall(); return true; }
+  if (call.active) return false; // en llamada, Atrás deja la app en segundo plano y la clase sigue
+  if (!$('#screen')) return false;
+  const x = $('#screen .s-head .icon-btn'); if (x) x.click(); else { closeScreen(); render(); }
+  return true;
+}
+if (isNative) {
+  window.__klBack = goBack;
+  onNative('import', importFromWeb);
+  onNative('background', saveSession);
+  onNative('resume', resumeAudio);
+  onNative('action', o => {
+    if (!call.active) return;
+    if (o.a === 'hang') { stopSpeech(); closeCall(); }
+    else if (o.a === 'pause' || !call.paused) togglePause();
+  });
+}
+function bindInstall() {
+  const f = $('#fromWeb'); if (f) f.onclick = () => native.browse(WEB_URL + '#exportar');
+  const a = $('#toApp'); if (a) a.onclick = exportSheet;
+  const b = $('#installBtn'); if (b) b.onclick = doInstall;
+}
 
 /* ============ ARRANQUE ============ */
 warmUp();
@@ -1100,6 +1163,7 @@ document.addEventListener('visibilitychange', () => {
   else { resumeAudio(); if (call.active) keepScreenOn(true); }
 });
 window.addEventListener('pagehide', saveSession);
-setupFromLink();
-window.addEventListener('hashchange', setupFromLink);
-if ('serviceWorker' in navigator) window.addEventListener('load', () => navigator.serviceWorker.register('./sw.js').catch(() => {}));
+setupFromLink(); exportFromLink();
+window.addEventListener('hashchange', () => { setupFromLink(); exportFromLink(); });
+if (isNative) importFromWeb();
+else if ('serviceWorker' in navigator) window.addEventListener('load', () => navigator.serviceWorker.register('./sw.js').catch(() => {}));

@@ -2,7 +2,7 @@
 // Las claves viven solo en este teléfono. Si una cuenta se queda sin cuota, se pasa a la siguiente
 // en la misma frase; si fallan todas, se usa la voz del navegador.
 import { settings, saveSettings, localDay } from './store.js';
-import { createQueue } from './audio.js';
+import { createQueue, canStream } from './audio.js';
 
 // Voces alemanas por defecto: f1 → Lena, m1 → Jonas, f2 → Frau Albers, m2 → Mehmet.
 export const PROVIDER_TYPES = {
@@ -45,7 +45,7 @@ const state = (() => { try { return JSON.parse(localStorage.getItem(STATE_KEY) |
 const saveState = () => { try { localStorage.setItem(STATE_KEY, JSON.stringify(state)); } catch (e) {} };
 const month = () => localDay().slice(0, 7);
 function st(p) {
-  const s = state[p.id] ||= {};
+  const s = state[p.id] || (state[p.id] = {});
   // Si cambiaste la clave, el estado de "agotada" o "inválida" se borra.
   const fp = (p.key || '').slice(-6) + '|' + (p.region || '');
   if (s.fp !== fp) { s.fp = fp; s.until = 0; s.reason = ''; }
@@ -101,9 +101,22 @@ function pcmToWav(chunks, rate) {
 }
 const b64ToBytes = b => { const bin = atob(b); const out = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i); return out; };
 
+// Audio que se va recibiendo: push() añade trozos y chunks() los entrega en orden según llegan.
+function liveClip(rate) {
+  const got = []; let ended = false, wake = null;
+  const poke = () => { if (wake) { wake(); wake = null; } };
+  return {
+    rate,
+    push(c) { got.push(c); poke(); },
+    end() { ended = true; poke(); },
+    async *chunks() { for (let i = 0; ;) { if (i < got.length) yield got[i++]; else if (ended) return; else await new Promise(r => { wake = r; }); } },
+  };
+}
+
 const SYNTH = {
   // Gemini TTS en streaming: la frase completa llega en menos de un segundo.
-  async gemini(p, text, voice, signal) {
+  // onLive(voz): se llama con el primer trozo, para empezar a hablar mientras llega el resto.
+  async gemini(p, text, voice, signal, onLive) {
     const t = PROVIDER_TYPES.gemini;
     const models = [p.model || t.model, ...t.models.filter(m => m !== (p.model || t.model))];
     let lastErr;
@@ -117,7 +130,8 @@ const SYNTH = {
       if (res.status === 404 || res.status === 400 || res.status === 429) { lastErr = res.status; continue; }
       if (!res.ok) await failFrom(res, 'gemini');
       if (lastErr !== 429 && model !== p.model) { p.model = model; saveSettings(); }
-      const chunks = []; let rate = 24000, wav = null;
+      const chunks = []; let rate = 24000, wav = null, live = null;
+      try {
       const reader = res.body.getReader(), dec = new TextDecoder(); let buf = '';
       for (;;) {
         const { value, done } = await reader.read();
@@ -133,10 +147,14 @@ const SYNTH = {
             const mt = inl.mimeType || '';
             if (mt.includes('wav')) { wav = b64ToBytes(inl.data); continue; }
             const m = mt.match(/rate=(\d+)/); if (m) rate = +m[1];
-            chunks.push(b64ToBytes(inl.data));
+            const c = b64ToBytes(inl.data);
+            chunks.push(c);
+            if (!live && onLive && rate === 24000) { live = liveClip(rate); onLive(live); }
+            if (live) live.push(c);
           }
         }
       }
+      } finally { if (live) live.end(); }
       if (wav) return new Blob([wav], { type: 'audio/wav' });
       if (!chunks.length) throw new TtsError('transient', 'sin audio');
       return pcmToWav(chunks, rate);
@@ -239,20 +257,29 @@ export async function synth(text, tutor, signal) {
     const ac = new AbortController();
     const onOuter = () => ac.abort();
     if (signal) signal.addEventListener('abort', onOuter, { once: true });
-    const t = setTimeout(() => ac.abort(), 5000); // si la voz natural tarda más, suena la del teléfono
+    let detached = false;
+    let t = setTimeout(() => ac.abort(), 5000); // si la voz natural tarda más, suena la del teléfono
     const t0 = performance.now();
     try {
-      const blob = await SYNTH[p.type](p, clean, voice, ac.signal);
-      if (!blob || blob.size < 200) throw new TtsError('transient', 'audio vacío');
-      const s = st(p); s.chars = (s.chars || 0) + clean.length; s.lastMs = Math.round(performance.now() - t0); saveState();
-      cachePut(ck, blob);
-      return { url: URL.createObjectURL(blob), provider: p.label };
+      let gotLive; const liveP = new Promise(r => { gotLive = r; });
+      const full = SYNTH[p.type](p, clean, voice, ac.signal, canStream() ? l => {
+        // Ya está sonando: el límite pasa a ser para la frase entera.
+        clearTimeout(t); t = setTimeout(() => ac.abort(), 20000);
+        gotLive({ live: l, provider: p.label });
+      } : null).then(blob => {
+        if (!blob || blob.size < 200) throw new TtsError('transient', 'audio vacío');
+        const s = st(p); s.chars = (s.chars || 0) + clean.length; s.lastMs = Math.round(performance.now() - t0); saveState();
+        cachePut(ck, blob);
+        return { url: URL.createObjectURL(blob), provider: p.label };
+      });
+      const clip = await Promise.race([full, liveP]);
+      if (clip.live) { detached = true; full.then(c => URL.revokeObjectURL(c.url), () => {}).finally(() => { clearTimeout(t); if (signal) signal.removeEventListener('abort', onOuter); }); }
+      return clip;
     } catch (e) {
       if (signal && signal.aborted) return null;
       mark(p, e instanceof TtsError ? e.kind : 'transient', e && e.detail);
     } finally {
-      clearTimeout(t);
-      if (signal) signal.removeEventListener('abort', onOuter);
+      if (!detached) { clearTimeout(t); if (signal) signal.removeEventListener('abort', onOuter); }
     }
   }
   return { text: clean };

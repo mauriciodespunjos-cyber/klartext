@@ -3,9 +3,11 @@
 //  1. El micrófono nunca está abierto mientras suena el tutor.
 //  2. Se descarta lo vacío, lo de confianza muy baja y lo que se parece a la última frase del tutor (eco).
 import { isSpeaking } from './audio.js';
+import { isNative, native, nativeListen, askMic } from './native.js';
+import { canTranscribe, transcribe } from './llm.js';
 
 export const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
-export const sttSupported = !!SR;
+export const sttSupported = isNative || !!SR;
 
 const words = s => (s || '').toLowerCase().replace(/[^a-zäöüß\s]/gi, ' ').split(/\s+/).filter(Boolean);
 function similarity(a, b) {
@@ -31,7 +33,44 @@ export function isListening() { return !!active; }
 export function stopListening() { if (active) active.abort(); }
 
 // Escucha una intervención. onFinal(texto) solo se llama si pasa los filtros.
-export function listen({ onStart, onInterim, onFinal, onReject, onError, onEnd, lastTutor, silenceMs = 8000 }) {
+export function listen(o) { return isNative ? listenNative(o) : listenWeb(o); }
+
+// App Android: graba la propia app, así que también escucha con la pantalla bloqueada.
+function listenNative({ onStart, onInterim, onFinal, onReject, onError, onEnd, lastTutor, silenceMs = 8000 }) {
+  if (isSpeaking()) { onError && onError('speaking'); return null; }
+  if (active) active.abort();
+  let ended = false, inner = null;
+  const h = { stop() { if (inner) inner.stop(); }, abort() { if (inner) inner.abort(); cleanup(); } };
+  function cleanup() { if (ended) return; ended = true; if (active === h) active = null; onEnd && onEnd(); }
+  const deliver = (t, conf) => {
+    if (ended) return;
+    const why = rejectReason(t, conf, lastTutor);
+    cleanup();
+    if (why) onReject && onReject(why, t); else onFinal && onFinal(t);
+  };
+  active = h;
+  askMic().then(ok => {
+    if (ended) return;
+    if (!ok) { cleanup(); onError && onError('not-allowed'); return; }
+    inner = nativeListen({ silenceMs, endMs: 1100, canTranscribe: canTranscribe() }, async e => {
+      if (ended) return;
+      if (e.type === 'start') onStart && onStart();
+      else if (e.type === 'partial') onInterim && onInterim(e.text);
+      else if (e.type === 'final') deliver(e.text, e.conf);
+      else if (e.type === 'error') { cleanup(); onError && onError(e.code); }
+      else if (e.type === 'audio') {
+        onInterim && onInterim('…');
+        let t = null; try { t = await transcribe(e.wav); } catch (x) {}
+        if (ended) return;
+        if (t) { if (e.why === 'no-speech') native.recognizerMissed(); deliver(t); }
+        else { cleanup(); onError && onError(t === null ? 'network' : 'no-speech'); }
+      }
+    });
+  });
+  return h;
+}
+
+function listenWeb({ onStart, onInterim, onFinal, onReject, onError, onEnd, lastTutor, silenceMs = 8000 }) {
   if (!SR) { onError && onError('unsupported'); return null; }
   if (isSpeaking()) { onError && onError('speaking'); return null; }
   if (active) active.abort();
