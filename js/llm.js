@@ -30,7 +30,7 @@ const STATE_KEY = 'klartext.llmstate.v2';
 const state = (() => { try { return JSON.parse(localStorage.getItem(STATE_KEY) || '{}'); } catch (e) { return {}; } })();
 const saveState = () => { try { localStorage.setItem(STATE_KEY, JSON.stringify(state)); } catch (e) {} };
 function st(p) {
-  const s = state[p.id] ||= {};
+  const s = state[p.id] || (state[p.id] = {});
   const fp = (p.key || '').slice(-6) + '|' + (p.accountId || '');
   if (s.fp !== fp) { s.fp = fp; s.until = 0; s.reason = ''; s.model = 0; }
   return s;
@@ -180,7 +180,7 @@ const ADAPTERS = {
 // SDK oficial de Anthropic (v1.17.0) empaquetado en el repo; solo se carga si usas una clave de Claude.
 const SDK_URL = './vendor/anthropic-sdk-1.17.0.mjs';
 let sdkPromise = null;
-const loadSdk = () => (sdkPromise ||= import(SDK_URL).then(m => m.default || m.Anthropic));
+const loadSdk = () => sdkPromise || (sdkPromise = import(SDK_URL).then(m => m.default || m.Anthropic));
 
 function usable() {
   const now = Date.now();
@@ -250,7 +250,7 @@ export async function transcribe(wavB64) {
   for (const p of usable().filter(x => x.type === 'gemini')) for (const model of LLM_TYPES.gemini.models) {
     try {
       const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`, {
-        method: 'POST', signal: AbortSignal.timeout(9000),
+        method: 'POST', signal: AbortSignal.timeout ? AbortSignal.timeout(9000) : undefined,
         headers: { 'x-goog-api-key': p.key, 'Content-Type': 'application/json' },
         body: JSON.stringify({
           contents: [{ parts: [{ inlineData: { mimeType: 'audio/wav', data: wavB64 } }, { text: 'Transcribe literalmente lo que se dice en alemán en este audio, con los errores que tenga. No traduzcas, no corrijas, no completes ni añadas nada. Si no se oye ninguna voz clara, responde solo: [LEER]' }] }],

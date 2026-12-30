@@ -45,7 +45,7 @@ const state = (() => { try { return JSON.parse(localStorage.getItem(STATE_KEY) |
 const saveState = () => { try { localStorage.setItem(STATE_KEY, JSON.stringify(state)); } catch (e) {} };
 const month = () => localDay().slice(0, 7);
 function st(p) {
-  const s = state[p.id] ||= {};
+  const s = state[p.id] || (state[p.id] = {});
   // Si cambiaste la clave, el estado de "agotada" o "inválida" se borra.
   const fp = (p.key || '').slice(-6) + '|' + (p.region || '');
   if (s.fp !== fp) { s.fp = fp; s.until = 0; s.reason = ''; }
