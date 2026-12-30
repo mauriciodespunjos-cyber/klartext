@@ -37,7 +37,7 @@ const settings = { llmProviders: [{ ...prov, type: 'gemini' }], ttsProviders: [{
 const packed = gzipSync(JSON.stringify({ 'klartext.v1': JSON.stringify(state), 'klartext.settings.v1': JSON.stringify(settings) })).toString('base64url');
 
 adb('install', '-r', '-g', apk);
-sh('input keyevent 224; wm dismiss-keyguard; locksettings set-disabled false; settings put system screen_off_timeout 600000');
+for (const c of ['input keyevent 224', 'wm dismiss-keyguard', 'locksettings set-disabled false', 'settings put system screen_off_timeout 1800000']) for (let i = 0; i < 5; i++) try { sh(c); break; } catch { await sleep(5000); }
 sh('am start -W -n app.klartext/.MainActivity');
 await connect(); await sleep(1500 * K);
 check('abre en la bienvenida', await until(`!!document.querySelector('#obWeb')`)); shot('1-bienvenida');
