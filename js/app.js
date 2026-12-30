@@ -1,7 +1,7 @@
 // Klartext: app principal (rutas, lecciones, chat, modo llamada, ajustes).
 import { TUTORS, GOALS, TYPE_LABEL, LEVELS, CURRICULUM, DAILY, INTERESTS, SCENARIOS } from './data.js';
 import { S, save, resetState, replaceState, settings, saveSettings, today, yesterday, addDays, streakNow, todayCount, dailyTarget, prepKey, getPrep, putPrep, diag, logDiag } from './store.js';
-import { streamText, askJSON, errorText, warmUp, llmStatus, resetLlmStatus, hasLlm, LLM_TYPES, newLlmProvider, testLlm } from './llm.js';
+import { streamText, askJSON, errorText, warmUp, nextReadyIn, llmStatus, resetLlmStatus, hasLlm, LLM_TYPES, newLlmProvider, testLlm } from './llm.js';
 import { PROVIDER_TYPES, newProvider, providerStatus, resetProvider, testProvider, createSpeaker, sayText, prefetch, hasNaturalVoice, detectKeyType, findAzureRegion, probeUnknownKey } from './tts.js';
 import { unlockAudio, applyVolume, stopSpeaking, isSpeaking, resumeAudio } from './audio.js';
 import { listen, stopListening, sttSupported, isListening } from './stt.js';
@@ -148,7 +148,7 @@ function closeScreen() {
   const p = $('.pop'); if (p) p.remove();
   document.querySelectorAll('.sheet-bg').forEach(x => x.remove());
   if (chat) { chat.closed = true; if (chat.abort) chat.abort.abort(); clearSession(); }
-  call.active = false; clearInterval(call.watch);
+  call.active = false; clearInterval(call.watch); keepScreenOn(false);
   stopListening(); stopSpeech();
 }
 
@@ -332,7 +332,7 @@ function restoreSession() {
   try { s = JSON.parse(localStorage.getItem(SESSION_KEY) || 'null'); } catch (e) {}
   if (!s || !s.lesson || !s.chat || Date.now() - s.at > 6 * 3600e3) { clearSession(); return false; }
   // Quita una respuesta del alumno que quedó sin contestar, para poder repetirla.
-  const items = s.chat.items.filter(i => i.kind !== 'me' || i.text);
+  const items = s.chat.items.filter(i => i.kind !== 'me' || i.text).map(i => ({ ...i, fbPending: false, fbReq: false }));
   lesson = s.lesson; if (s.tab) tab = s.tab;
   startChat(false, { ...s.chat, items });
   return true;
@@ -409,7 +409,10 @@ FORMATO EXACTO (sin nada más):
 <tu respuesta en alemán>
 §ES: <traducción al español de tu respuesta>
 §HINT: <respuesta modelo corta que el alumno podría dar>
-§FIN: <sí si te despediste y la lección terminó, si no: no>`;
+§FIN: <sí si te despediste y la lección terminó, si no: no>
+§EVAL: <evalúa SOLO el idioma de la última frase del alumno, sin juzgar el contenido: ok si es correcta y natural; fix si tiene errores; tip si es correcta pero hay una forma más natural; ninguno si pidió ayuda>
+§COR: <su frase completa corregida o mejorada, conservando lo que quiso decir; vacío si ok>
+§NOTA: <explicación breve en español, máximo 20 palabras; si ok, un elogio corto>`;
 }
 const S_FEEDBACK = {
   type: 'object', additionalProperties: false, required: ['status', 'corrected', 'note_es'],
@@ -417,7 +420,7 @@ const S_FEEDBACK = {
 };
 // La corrección va en una llamada aparte y en paralelo: no frena la respuesta del tutor.
 function requestFeedback(item, prevTutor) {
-  item.fbPending = true; item.dirty = true;
+  item.fbPending = true; item.fbReq = true; item.dirty = true;
   askJSON({
     prompt: `Alumno hispanohablante de nivel ${st.level} aprende alemán. El tutor dijo: "${prevTutor}". El alumno respondió: "${item.text}".
 Evalúa SOLO el idioma de la frase del alumno (gramática, vocabulario, orden, mayúsculas, naturalidad). No juzgues el contenido ni si responde a la pregunta, y conserva siempre lo que quiso decir: nunca cambies su significado.
@@ -432,9 +435,12 @@ corrected: la frase completa corregida o mejorada ("" si ok). note_es: explicaci
 const plain = t => t.replace(/\*\*?|__|`|#+\s/g, '');
 function parseTutor(text) {
   const i = text.indexOf('§');
-  const de = plain(i >= 0 ? text.slice(0, i) : text).trim();
+  let de = plain(i >= 0 ? text.slice(0, i) : text).trim();
+  // Si el modelo empezó por los campos (§...) o puso una etiqueta, se rescata el alemán en vez de dar error.
+  if (!de) de = plain(text.replace(/§[A-Z]+:[^\n]*/g, '')).replace(/^(DE|Deutsch|Tutor)\s*:\s*/i, '').trim();
   const get = k => { const m = text.match(new RegExp('§' + k + ':\\s*([^\\n§]*)')); return m ? plain(m[1]).trim() : ''; };
-  return { de, es: get('ES'), hint: get('HINT'), fin: /^s[ií]/i.test(get('FIN')) };
+  const ev = get('EVAL').toLowerCase().match(/^(ok|fix|tip)/);
+  return { de, es: get('ES'), hint: get('HINT'), fin: /^s[ií]/i.test(get('FIN')), fb: ev ? { status: ev[1], corrected: ev[1] === 'ok' ? '' : get('COR'), note_es: get('NOTA') } : null };
 }
 function sendText(raw) {
   const text = (raw || '').trim();
@@ -444,9 +450,10 @@ function sendText(raw) {
   stopSpeech();
   chat.userN++;
   chat.turns.push({ role: 'user', content: `${text}\n\n[Intervención ${chat.userN} de ${target()}]` });
-  const item = { kind: 'me', text };
+  // La corrección llega dentro de la misma respuesta del tutor (una sola petición por turno: más rápido
+  // y menos riesgo de agotar el cupo por minuto). Si no viene, se pide aparte.
+  const item = { kind: 'me', text, fbPending: true, prevTutor: chat.lastTutor };
   chat.items.push(item);
-  requestFeedback(item, chat.lastTutor);
   callTutor();
 }
 function askHelp() {
@@ -462,7 +469,7 @@ function trimmedTurns() {
   while (t.length && t[0].role !== 'user') t = t.slice(1);
   return t;
 }
-async function callTutor() {
+async function callTutor(attempt = 0) {
   if (!chat) return;
   const myChat = chat;
   chat.busy = true; chat.abort = new AbortController();
@@ -497,6 +504,11 @@ async function callTutor() {
     if (!added) { myChat.items.push(item); added = true; }
     Object.assign(item, { de: r.de, es: r.es, streaming: false, dirty: true });
     myChat.turns.push({ role: 'assistant', content: r.de });
+    const me = [...myChat.items].reverse().find(i => i.kind === 'me');
+    if (me && me.fbPending && !me.fb) {
+      if (r.fb) { me.fb = r.fb; me.fbPending = false; me.dirty = true; myChat.feedback.push({ said: me.text, ...r.fb }); }
+      else requestFeedback(me, me.prevTutor);
+    }
     myChat.lastTutor = r.de;
     myChat.hint = r.hint || '';
     myChat.busy = false; drawChat();
@@ -509,6 +521,18 @@ async function callTutor() {
     if (myChat.closed) return;
     myChat.busy = false;
     if (added) myChat.items.splice(myChat.items.indexOf(item), 1);
+    // Deshacer en la llamada: se canceló a propósito, no es un error.
+    if (myChat.undone) { myChat.undone = false; drawChat(true); return; }
+    // Respuesta incompleta o vacía: se repite sola una vez antes de mostrar el aviso.
+    if (attempt === 0 && e && e.code !== 'no_key' && e.code !== 'aborted') {
+      drawChat(true);
+      // Cupo por minuto agotado: se espera a que el servicio vuelva (unos segundos) y se repite solo.
+      const wait = e.code === 'all_keys_exhausted' ? nextReadyIn() : 0;
+      if (e.code === 'all_keys_exhausted' && wait == null) { /* nada vuelve pronto: se muestra el aviso */ }
+      else { myChat.busy = true; setCallStatus('thinking'); await new Promise(r => setTimeout(r, (wait || 0) + 300)); myChat.busy = false; if (myChat.closed) return; return callTutor(1); }
+    }
+    const me = [...myChat.items].reverse().find(i => i.kind === 'me');
+    if (me && me.fbPending && !me.fb && !me.fbReq) requestFeedback(me, me.prevTutor);
     myChat.items.push({ kind: 'err', text: errorText(e) });
     drawChat();
     setCallStatus('error', errorText(e));
@@ -556,6 +580,7 @@ function openCall(fromStart = false) {
   if (!sttSupported) { toast('El modo llamada necesita reconocimiento de voz (Chrome en Android).', 4000); return; }
   unlockAudio();
   const micReady = primeMic();
+  keepScreenOn(true);
   call.active = true; call.paused = false; call.rejects = 0; call.noSpeech = 0; call.sending = false;
   const t = tutor();
   const el = document.createElement('div');
@@ -597,6 +622,15 @@ function openCall(fromStart = false) {
   }
   micReady.then(startWatchdog);
 }
+// Pantalla encendida durante la llamada (Wake Lock): con la pantalla bloqueada, Android no deja
+// que una app web use el micrófono, así que se evita que se apague sola.
+let wakeLock = null;
+async function keepScreenOn(on) {
+  try {
+    if (!on) { if (wakeLock) await wakeLock.release(); wakeLock = null; return; }
+    if ('wakeLock' in navigator && !wakeLock) { wakeLock = await navigator.wakeLock.request('screen'); wakeLock.addEventListener('release', () => { wakeLock = null; }); }
+  } catch (e) { wakeLock = null; }
+}
 // Pide el permiso del micrófono con el toque del usuario (en Android, el primer permiso necesita un toque)
 // y lo suelta enseguida, para que el audio siga sonando como multimedia y no como llamada.
 async function primeMic() {
@@ -624,6 +658,7 @@ function startWatchdog() {
   }, 1500);
 }
 function closeCall() {
+  keepScreenOn(false);
   call.active = false; clearTimeout(call.undoTimer); clearInterval(call.watch); call.sending = false;
   stopListening();
   const el = $('#call'); if (el) el.remove();
@@ -662,6 +697,21 @@ function pauseCall(text) {
   const b = $('#cPause'); if (b) b.innerHTML = `${ICON.play}<span>Seguir</span>`;
   setCallStatus('paused'); setCallText(text || '');
 }
+// Quita tu última frase y la respuesta en curso, y vuelve a escuchar.
+function undoLast() {
+  if (!chat) return;
+  stopSpeech();
+  if (chat.busy && chat.abort) { chat.undone = true; chat.abort.abort(); }
+  const k = chat.items.map(i => i.kind).lastIndexOf('me');
+  if (k < 0) return;
+  const removed = chat.items.splice(k);
+  if (removed.some(i => i.kind === 'tut') && chat.turns[chat.turns.length - 1]?.role === 'assistant') chat.turns.pop();
+  if (chat.turns[chat.turns.length - 1]?.role === 'user') chat.turns.pop();
+  chat.userN = Math.max(0, chat.userN - 1);
+  const lt = [...chat.items].reverse().find(i => i.kind === 'tut'); if (lt) chat.lastTutor = lt.de;
+  drawChat(true); setCallText(''); call.sending = false;
+  setTimeout(startCallListening, 300);
+}
 function setCallStatus(s, extra) {
   call.status = s;
   const el = $('#callStatus'); if (!el) return;
@@ -682,12 +732,15 @@ function startCallListening() {
     onFinal: (t) => {
       call.rejects = 0; call.noSpeech = 0;
       setCallText(t);
-      if (!settings.autoSendCall) { sendText(t); return; }
-      call.sending = true;
-      // Se envía solo, con 1,5 s para deshacer si el reconocimiento escribió algo que no dijiste.
+      // Se envía al instante (sin esperar). Durante unos segundos, Deshacer cancela el envío
+      // si el reconocimiento escribió algo que no dijiste.
+      sendText(t);
       const u = $('#callUndo');
-      if (u) { u.innerHTML = `<button class="mini" id="undoBtn">Deshacer</button>`; $('#undoBtn').onclick = () => { clearTimeout(call.undoTimer); call.sending = false; u.innerHTML = ''; setCallText(''); startCallListening(); }; }
-      call.undoTimer = setTimeout(() => { call.sending = false; if (u) u.innerHTML = ''; if (call.active) sendText(t); }, 1500);
+      if (u) {
+        u.innerHTML = `<button class="mini" id="undoBtn">Deshacer</button>`;
+        clearTimeout(call.undoTimer); call.undoTimer = setTimeout(() => { u.innerHTML = ''; }, 4000);
+        $('#undoBtn').onclick = () => { clearTimeout(call.undoTimer); u.innerHTML = ''; undoLast(); };
+      }
     },
     onReject: (why) => {
       call.rejects++;
@@ -907,8 +960,7 @@ function drawSettings() {
       }).join('') : '<p class="muted small" style="margin:0">Aún no hay voces naturales. Mientras tanto suena la voz del teléfono.</p>'}</div>
 
     <div class="card"><h3>Modo llamada</h3>
-      <div class="field"><span>Enviar solo al terminar de hablar</span><button class="switch" id="autoSend" role="switch" aria-checked="${settings.autoSendCall}" aria-label="Enviar solo"></button></div>
-      <p class="muted small" style="margin:6px 0 0">Tienes 1,5 s para pulsar Deshacer si el reconocimiento entendió algo que no dijiste.</p></div>
+      <p class="muted small" style="margin:0">Lo que dices se envía en cuanto terminas de hablar. Si el reconocimiento entendió algo que no dijiste, pulsa Deshacer en los 4 segundos siguientes. La pantalla se mantiene encendida durante la llamada.</p></div>
 
     <details class="card"><summary><b>Diagnóstico de velocidad</b></summary>
       ${diag.length ? `<table class="diag"><tr><th>Hora</th><th>Qué</th><th>1ª palabra</th><th>Voz</th><th>Total</th></tr>${diag.map(d => `<tr><td>${esc(d.at)}</td><td>${esc(d.what)}</td><td>${d.primeraPalabra ?? '—'}</td><td>${d.vozSonando ?? '—'}</td><td>${d.total ?? d.ms ?? '—'}</td></tr>`).join('')}</table><p class="muted small">Milisegundos. Meta: primera palabra &lt; 1500 y voz &lt; 2500.</p>` : '<p class="muted small">Aún no hay datos. Haz una lección y vuelve aquí.</p>'}
@@ -935,7 +987,6 @@ function drawSettings() {
     drawSettings();
   });
   b.querySelectorAll('[data-region]').forEach(x => x.onchange = () => { const p = settings.ttsProviders[+x.dataset.region]; p.region = x.value.trim(); resetProvider(p); saveSettings(); toast('Región guardada. Pulsa 🔊 para probar.'); });
-  $('#autoSend').onclick = e => { settings.autoSendCall = !settings.autoSendCall; saveSettings(); e.target.setAttribute('aria-checked', settings.autoSendCall); };
 }
 // Acepta varias claves pegadas juntas (separadas por líneas, espacios o comas) y las añade una a una.
 async function addKeyFlow() {
@@ -1046,7 +1097,7 @@ render();
 restoreSession();
 document.addEventListener('visibilitychange', () => {
   if (document.visibilityState === 'hidden') { saveSession(); try { localStorage.setItem('klartext.tab', tab); } catch (e) {} }
-  else resumeAudio();
+  else { resumeAudio(); if (call.active) keepScreenOn(true); }
 });
 window.addEventListener('pagehide', saveSession);
 setupFromLink();

@@ -239,7 +239,7 @@ export async function synth(text, tutor, signal) {
     const ac = new AbortController();
     const onOuter = () => ac.abort();
     if (signal) signal.addEventListener('abort', onOuter, { once: true });
-    const t = setTimeout(() => ac.abort(), 8000);
+    const t = setTimeout(() => ac.abort(), 5000); // si la voz natural tarda más, suena la del teléfono
     const t0 = performance.now();
     try {
       const blob = await SYNTH[p.type](p, clean, voice, ac.signal);
@@ -301,15 +301,17 @@ export function createSpeaker({ tutor, level, onStart, onEnd }) {
     // textSoFar: todo el texto alemán recibido hasta ahora.
     feed(textSoFar) {
       buffer = textSoFar;
-      if (whole) return;
       const { parts, consumed: c } = splitSentences(buffer.slice(consumed), false);
+      // Con Gemini (pocas peticiones por minuto): la primera frase en cuanto está completa, para que la voz
+      // empiece ya, y el resto de una vez al final. Así son solo 2 peticiones por respuesta.
+      if (whole) { if (consumed === 0 && parts.length) { enqueue(parts[0]); consumed += buffer.indexOf(parts[0]) + parts[0].length; } return; }
       parts.forEach(enqueue);
       consumed += c;
     },
     finish(finalText) {
       if (finalText != null) buffer = finalText;
       const { parts } = splitSentences(buffer.slice(consumed), true);
-      parts.forEach(enqueue);
+      if (whole) enqueue(parts.join(' ')); else parts.forEach(enqueue);
       consumed = buffer.length;
       queue.close();
       return queue.done;

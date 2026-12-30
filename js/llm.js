@@ -4,7 +4,7 @@
 import { settings, saveSettings } from './store.js';
 
 export const LLM_TYPES = {
-  gemini:     { label: 'Google AI Studio (Gemini)', models: ['gemini-3.5-flash-lite', 'gemini-flash-lite-latest', 'gemini-flash-latest'] },
+  gemini:     { label: 'Google AI Studio (Gemini)', models: ['gemini-3.5-flash-lite', 'gemini-flash-lite-latest'] }, // gemini-flash-latest se quitó: tarda hasta 35 s y su razonamiento dejaba respuestas vacías
   anthropic:  { label: 'Claude (Anthropic)',        models: ['claude-haiku-5-5'] },
   nvidia:     { label: 'NVIDIA',                    models: ['meta/llama-3.3-70b-instruct', 'meta/llama-3.1-8b-instruct'], base: 'https://integrate.api.nvidia.com/v1' },
   zai:        { label: 'Z.AI (GLM)',                models: ['glm-4.5-flash', 'glm-4.5-air'], base: 'https://api.z.ai/api/paas/v4' },
@@ -45,10 +45,10 @@ function mark(p, kind, detail) {
   const map = {
     auth: [365 * 864e5, 'clave inválida o sin permiso'],
     credit: [6 * 36e5, 'sin saldo'],
-    rate: [60e3, 'límite de peticiones'],
+    rate: [8e3, 'límite de peticiones por minuto'],
     unreachable: [10 * 60e3, 'el navegador no puede conectar con este servicio'],
     config: [365 * 864e5, 'falta configuración'],
-    transient: [20e3, 'no responde'],
+    transient: [8e3, 'no responde'],
   };
   const [ms, why] = map[kind] || map.transient;
   s.until = now + ms; s.reason = why + (detail ? ` (${String(detail).slice(0, 60)})` : '');
@@ -96,7 +96,8 @@ const ADAPTERS = {
   async gemini(p, model, o) {
     const contents = o.messages.map(m => ({ role: m.role === 'assistant' ? 'model' : 'user', parts: [{ text: m.content }] }));
     const gen = { maxOutputTokens: o.maxTokens };
-    if (model.includes('3.5-flash-lite')) gen.thinkingConfig = { thinkingLevel: 'minimal' };
+    // Razonamiento mínimo: respuesta más rápida y sin gastar los tokens de salida pensando.
+    if (model.includes('flash-lite')) gen.thinkingConfig = { thinkingLevel: 'minimal' };
     if (o.json) gen.responseMimeType = 'application/json';
     if (o.schema) gen.responseJsonSchema = stripExtra(o.schema);
     const body = JSON.stringify({ systemInstruction: { parts: [{ text: o.system }] }, contents, generationConfig: gen });
@@ -116,6 +117,8 @@ const ADAPTERS = {
       const parts = (d.candidates || [])[0]?.content?.parts || [];
       for (const x of parts) if (x.text && !x.thought) { text += x.text; o.onText(text); }
     });
+    // Respuesta vacía (cortada o bloqueada): se trata como fallo pasajero y se prueba otro modelo.
+    if (!text.trim()) throw new ProvError('transient', 'respuesta vacía');
     return text;
   },
 
@@ -259,6 +262,13 @@ export async function testLlm(p) {
   }
   mark(p, 'config', 'ningún modelo disponible');
   return { ok: false, kind: 'config' };
+}
+
+// Milisegundos hasta que algún servicio pausado vuelva a estar disponible (o null si ninguno vuelve pronto).
+export function nextReadyIn(maxMs = 15000) {
+  const now = Date.now();
+  const w = settings.llmProviders.filter(p => p.enabled && p.key).map(p => (st(p).until || 0) - now).filter(ms => ms > 0 && ms <= maxMs);
+  return w.length ? Math.min(...w) : null;
 }
 
 export function warmUp() { if (settings.llmProviders.some(p => p.type === 'anthropic')) loadSdk().catch(() => {}); }

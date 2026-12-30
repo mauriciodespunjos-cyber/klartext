@@ -40,14 +40,14 @@ export function listen({ onStart, onInterim, onFinal, onReject, onError, onEnd, 
   rec.interimResults = true;
   rec.continuous = false;
   rec.maxAlternatives = 1;
-  let finalText = '', lastInterim = '', conf = 0, heard = false, ended = false, silenceTimer = null, hardTimer = null;
+  let finalText = '', lastInterim = '', conf = 0, heard = false, ended = false, silenceTimer = null, hardTimer = null, stableTimer = null;
   const h = {
     stop() { try { rec.stop(); } catch (e) {} },
     abort() { try { rec.abort(); } catch (e) {} cleanup(); },
   };
   function cleanup() {
     if (ended) return;
-    ended = true; clearTimeout(silenceTimer); clearTimeout(hardTimer);
+    ended = true; clearTimeout(silenceTimer); clearTimeout(hardTimer); clearTimeout(stableTimer);
     if (active === h) active = null;
     onEnd && onEnd();
   }
@@ -67,6 +67,11 @@ export function listen({ onStart, onInterim, onFinal, onReject, onError, onEnd, 
       else interim += r[0].transcript;
     }
     lastInterim = interim.trim();
+    // Fin de frase más rápido: si lo oído no cambia en 1,1 s, se da por terminado
+    // (Chrome por sí solo espera más silencio antes de cerrar).
+    clearTimeout(stableTimer);
+    const now = (finalText + ' ' + interim).trim();
+    if (now) stableTimer = setTimeout(() => { try { rec.stop(); } catch (e) {} }, 1100);
     onInterim && onInterim((finalText + ' ' + interim).trim());
   };
   rec.onerror = (e) => { const c = e && e.error; if (c !== 'aborted') onError && onError(c || 'error'); cleanup(); };
