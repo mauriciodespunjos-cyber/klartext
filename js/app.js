@@ -5,6 +5,7 @@ import { streamText, askJSON, errorText, warmUp, llmStatus, resetLlmStatus, hasL
 import { PROVIDER_TYPES, newProvider, providerStatus, resetProvider, testProvider, createSpeaker, sayText, prefetch, hasNaturalVoice, detectKeyType, findAzureRegion, probeUnknownKey } from './tts.js';
 import { unlockAudio, applyVolume, stopSpeaking, isSpeaking, resumeAudio } from './audio.js';
 import { listen, stopListening, sttSupported, isListening } from './stt.js';
+import { APP_VERSION } from './version.js';
 import { $, esc, toast, confirmDialog, ICON, avatar, wordify } from './ui.js';
 
 let st = S; // referencia viva al estado (se reemplaza al borrar el progreso)
@@ -825,7 +826,8 @@ function renderMe() {
     <div class="card"><h3>Intereses</h3><div class="chips">${INTERESTS.map(i => `<button class="chip" data-int="${esc(i)}" aria-pressed="${st.interests.includes(i)}">${esc(i)}</button>`).join('')}</div></div>
     <div class="card"><h3>Copia de seguridad</h3><p class="muted small" style="margin:0 0 10px">Copia tu progreso para llevarlo a otro teléfono, o pega una copia para recuperarlo.</p>
       <div class="row2" style="margin:0"><button class="btn ghost" id="bkCopy">Copiar progreso</button><button class="btn ghost" id="bkPaste">Pegar progreso</button></div></div>
-    <button class="btn ghost" id="reset" style="color:var(--red)">Borrar todo mi progreso</button>`;
+    <button class="btn ghost" id="reset" style="color:var(--red)">Borrar todo mi progreso</button>
+    <p class="ver">Klartext · versión ${APP_VERSION}</p>`;
   $('#openSet').onclick = openSettings; bindInstall();
   $('#sGoal').onchange = e => { st.goal = e.target.value; save(); toast('Meta actualizada'); };
   $('#sLevel').onchange = e => { st.level = e.target.value; save(); toast('Nivel actualizado'); };

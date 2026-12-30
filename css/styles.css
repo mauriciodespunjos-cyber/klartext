@@ -349,3 +349,4 @@ main{padding:22px 18px 112px}
 .mini.yellow{background:var(--yellow); color:#1B2030; font-weight:700}
 .mini svg{width:16px; height:16px; flex:none}
 .resume .mini{white-space:nowrap}
+.ver{text-align:center; color:var(--muted); font-size:12px; opacity:.75; margin:18px 0 4px; letter-spacing:.03em}
