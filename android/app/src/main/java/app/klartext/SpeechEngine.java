@@ -62,7 +62,7 @@ class SpeechEngine {
         boolean screenOn = ctx.getSystemService(PowerManager.class).isInteractive();
         cur = new Session(id, silenceMs, endMs, canTranscribe, pipe);
         // Sin forma de pasarle audio: el reconocimiento abre el micrófono (vale con la pantalla encendida).
-        if (!pipe && available && (screenOn || !canTranscribe)) cur.direct();
+        if (!pipe && available && (screenOn || !canTranscribe) && debugPcm == null) cur.direct();
         else if (!pipe && !canTranscribe) cur.error("start-failed");
         else cur.startCapture();
     }

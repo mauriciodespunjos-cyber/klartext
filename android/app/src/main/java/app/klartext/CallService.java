@@ -32,7 +32,9 @@ public class CallService extends Service {
         c.startForegroundService(i);
     }
     static void update(Context c, String text, boolean paused) {
-        if (running) c.startService(new Intent(c, CallService.class).setAction(UPDATE).putExtra("text", text).putExtra("paused", paused));
+        if (!running) return;
+        try { c.startService(new Intent(c, CallService.class).setAction(UPDATE).putExtra("text", text).putExtra("paused", paused)); }
+        catch (IllegalStateException ignored) { /* la llamada acaba de terminar */ }
     }
     static void stop(Context c) { c.stopService(new Intent(c, CallService.class)); }
 

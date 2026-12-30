@@ -13,6 +13,17 @@ App web instalable (PWA) para aprender alemán hablando con un tutor IA. Pensada
 - **Voces naturales con rotación automática** entre Gemini TTS, ElevenLabs, OpenAI, Google Cloud TTS y Azure. Si una cuenta se queda sin cuota, pasa sola a la siguiente; si fallan todas, usa la voz del teléfono.
 - **Detección automática de claves**: pegas cualquier clave y la app reconoce de qué servicio es y la prueba.
 
+## App Android
+
+En `android/` está la app instalable. Usa la misma interfaz que la web y añade lo que un navegador no permite:
+
+- **La llamada sigue con la pantalla bloqueada**: la app graba el micrófono desde un servicio en primer plano, detecta cuándo terminas de hablar y pasa el audio al reconocimiento de Android (o a Gemini, si este no responde).
+- **Pausa y Colgar desde la notificación**, también en la pantalla de bloqueo.
+- **NVIDIA, Z.AI y Cloudflare funcionan**, porque la app no tiene las restricciones del navegador.
+- **Traer el progreso de la web**: en la app, Perfil › Traer mi progreso de la web.
+
+Se compila en GitHub Actions (`.github/workflows/android.yml`), que además prueba la llamada con la pantalla bloqueada en un Android virtual. La versión final sale sin firmar: la clave de firma no está en este repositorio.
+
 ## Privacidad
 
 Las claves se guardan **solo en el teléfono** (almacenamiento local del navegador). Este repositorio no contiene ninguna clave. La app llama directamente a cada servicio desde el teléfono.
@@ -33,6 +44,7 @@ Las claves se guardan **solo en el teléfono** (almacenamiento local del navegad
 | `js/tts.js` | Voces naturales: proveedores, rotación, caché de audio, detección de claves |
 | `js/audio.js` | Reproducción como multimedia (altavoz y botones de volumen) con amplificación |
 | `js/stt.js` | Reconocimiento de voz con filtros contra frases inventadas |
+| `js/native.js`, `js/transfer.js` | Puente con la app Android y traspaso del progreso |
 | `js/store.js`, `js/data.js`, `js/ui.js` | Estado, contenido y utilidades |
 | `js/vendor/` | SDK oficial de Anthropic (v1.17.0) empaquetado |
 | `sw.js`, `manifest.webmanifest` | App instalable y carga instantánea |
