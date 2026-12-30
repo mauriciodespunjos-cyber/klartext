@@ -9,14 +9,15 @@ const sh = c => adb('shell', c).trim();
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 const say = t => console.log(`::notice title=e2e::${t}`);
 const shot = n => writeFileSync(`${out}/${n}.png`, execFileSync('adb', ['exec-out', 'screencap', '-p'], { maxBuffer: 1 << 26 }));
+const K = +(process.env.SLOW || 1); // >1 en un emulador sin aceleración
 let fails = 0;
 const check = (name, ok, detail = '') => { say(`${ok ? 'OK' : 'FALLO'} ${name} ${detail}`); if (!ok) fails++; };
 
 let ws, n = 0; const wait = new Map();
 async function connect() {
-  let pid = ''; for (let i = 0; i < 40 && !pid; i++) { try { pid = sh('pidof app.klartext'); } catch { } if (!pid) await sleep(500); }
+  let pid = ''; for (let i = 0; i < 40 * K && !pid; i++) { try { pid = sh('pidof app.klartext'); } catch { } if (!pid) await sleep(500); }
   adb('forward', 'tcp:9222', `localabstract:webview_devtools_remote_${pid}`);
-  for (let i = 0; i < 60; i++) {
+  for (let i = 0; i < 60 * K; i++) {
     try {
       const t = (await (await fetch('http://localhost:9222/json')).json()).find(x => x.url.includes('appassets'));
       if (t) { ws = new WebSocket(t.webSocketDebuggerUrl); await new Promise((r, j) => { ws.onopen = r; ws.onerror = j; }); break; }
@@ -25,9 +26,9 @@ async function connect() {
   }
   ws.onmessage = e => { const d = JSON.parse(e.data); if (wait.has(d.id)) { wait.get(d.id)(d); wait.delete(d.id); } };
 }
-const cdp = (method, params = {}) => new Promise((r, j) => { const id = ++n; const t = setTimeout(() => j(new Error('sin respuesta: ' + method)), 20000); wait.set(id, d => { clearTimeout(t); r(d.result); }); ws.send(JSON.stringify({ id, method, params })); });
+const cdp = (method, params = {}) => new Promise((r, j) => { const id = ++n; const t = setTimeout(() => j(new Error('sin respuesta: ' + method)), 20000 * K); wait.set(id, d => { clearTimeout(t); r(d.result); }); ws.send(JSON.stringify({ id, method, params })); });
 const js = async e => { const r = await cdp('Runtime.evaluate', { expression: e, awaitPromise: true, returnByValue: true, userGesture: true }); if (r.exceptionDetails) throw new Error(e + ' → ' + JSON.stringify(r.exceptionDetails.exception?.description)); return r.result.value; };
-const until = async (e, ms = 20000) => { const t = Date.now(); while (Date.now() - t < ms) { if (await js(e)) return true; await sleep(300); } return false; };
+const until = async (e, ms = 20000) => { const t = Date.now(); while (Date.now() - t < ms * K) { if (await js(e)) return true; await sleep(300); } return false; };
 const click = s => js(`(()=>{const e=document.querySelector(${JSON.stringify(s)}); e.dispatchEvent(new PointerEvent('pointerdown',{bubbles:true})); e.click();})()`);
 
 const state = { onboarded: true, goal: 'viajes', level: 'B1', daily: 10, interests: [], tutor: 'lena', done: { 'B1-0-0': { score: 90, date: '2026-12-29' }, 'B1-0-1': { score: 80, date: '2026-12-30' } }, words: [{ de: 'der Zug', es: 'el tren', box: 1, due: '2026-12-31' }], streak: 4, lastDay: '2026-12-30', xp: 120, minutes: 30, voice: true };
@@ -38,29 +39,30 @@ const packed = gzipSync(JSON.stringify({ 'klartext.v1': JSON.stringify(state), '
 adb('install', '-r', '-g', apk);
 sh('input keyevent 224; wm dismiss-keyguard; locksettings set-disabled false; settings put system screen_off_timeout 600000');
 sh('am start -W -n app.klartext/.MainActivity');
-await connect(); await sleep(1500);
+await connect(); await sleep(1500 * K);
 check('abre en la bienvenida', await until(`!!document.querySelector('#obWeb')`)); shot('1-bienvenida');
 
 // Traer el progreso de la web
 sh(`am start -W -a android.intent.action.VIEW -c android.intent.category.BROWSABLE -d 'klartext://import#${packed}'`);
 check('pregunta antes de traer el progreso', await until(`!!document.querySelector('.sheet [data-ok]')`)); shot('2-traer');
 await cdp('Page.enable'); await cdp('Page.addScriptToEvaluateOnNewDocument', { source: readFileSync(new URL('./mock.js', import.meta.url), 'utf8') });
-await click('.sheet [data-ok]'); await sleep(2500);
+await click('.sheet [data-ok]'); await sleep(3000 * K);
 check('progreso y claves llegan', await js(`JSON.parse(localStorage['klartext.v1']).xp===120 && JSON.parse(localStorage['klartext.settings.v1']).llmProviders[0].key==='PRUEBA' && !!document.querySelector('.next')`)); shot('3-ruta');
 
 // Lo que "oye" el micrófono: 1 s de silencio, 1,2 s de voz y silencio
 const pcm = Buffer.alloc(16000 * 2 * 22 / 10); for (let i = 16000; i < 35200; i++) pcm.writeInt16LE(Math.round(Math.sin(i / 6) * 5000 * (0.6 + 0.4 * Math.sin(i / 900))), i * 2);
 await js(`KlartextNative.debugAudio(${JSON.stringify(pcm.toString('base64'))})`);
-await click('.next [data-open]'); await until(`!!document.querySelector('#startCall')`); await click('#startCall');
+await click('.next [data-open]'); await until(`!!document.querySelector('#startCall')`); shot('3b-leccion'); await click('#startCall');
 const turns = () => js('window.__m.llm'), info = () => js('KlartextNative.debugInfo()');
 check('primer turno con la pantalla encendida', await until('window.__m.llm>=1', 30000), await info());
 await until(`document.querySelector('#callStatus').dataset.s==='listening'`); shot('4-llamada');
 
 async function phase(name, secs) {
+  secs *= K;
   const a = await turns(), t0 = await js('performance.now()'), infos = new Set();
   for (let i = 0; i < secs / 2; i++) { await sleep(2000); infos.add((await info()).replace(/ms=\d+ /, '')); }
   const b = await turns(), secsPerTurn = secs / Math.max(1, b - a);
-  check(name, b - a >= secs / 12, `turnos=${b - a} en ${secs} s, ${secsPerTurn.toFixed(1)} s/turno, estados=${[...infos].join(' | ')}`);
+  check(name, b - a >= secs / 12 / K, `turnos=${b - a} en ${secs} s, ${secsPerTurn.toFixed(1)} s/turno, estados=${[...infos].join(' | ')}`);
   return JSON.stringify(await js(`window.__m.log.filter(x=>x[0]>${t0}).slice(0,12).map(x=>[Math.round(x[0]-${t0}),x[1]])`));
 }
 say('encendida ' + await phase('pantalla encendida', 20));

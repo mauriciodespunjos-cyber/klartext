@@ -138,8 +138,9 @@ class SpeechEngine {
                     for (int i = 0; i < FRAME; i++, dbgPos += 2) f[i] = dbgPos + 1 < dbg.length ? (short) ((dbg[dbgPos] & 0xff) | dbg[dbgPos + 1] << 8) : 0;
                 }
                 if (BuildConfig.DEBUG && elapsed % 500 == 0) {
-                    AudioRecordingConfiguration c = Build.VERSION.SDK_INT >= 29 ? ar.getActiveRecordingConfiguration() : null;
-                    debugInfo = "ms=" + elapsed + " silenced=" + (c == null ? "?" : c.isClientSilenced());
+                    String silenced = "?";
+                    if (Build.VERSION.SDK_INT >= 29) { AudioRecordingConfiguration c = ar.getActiveRecordingConfiguration(); if (c != null) silenced = "" + c.isClientSilenced(); }
+                    debugInfo = "ms=" + elapsed + " silenced=" + silenced;
                 }
                 double sum = 0;
                 for (short s : f) sum += (double) s * s;

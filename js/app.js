@@ -66,12 +66,13 @@ function renderOnboarding() {
   }
   app.innerHTML = `<main><div class="ob">${steps}${body}<div class="ob-foot">
     <button class="btn" id="obNext" ${canNext ? '' : 'disabled'}>${nextLabel}</button>
-    ${s === 0 && isNative ? `<button class="btn ghost" id="obWeb" style="margin-top:8px">Traer mi progreso de la web</button>` : ''}${s > 0 ? `<button class="btn ghost" id="obBack" style="margin-top:8px">Atrás</button>` : ''}</div></div></main>`;
+    ${s === 0 && isNative ? `<button class="btn ghost" id="obWeb" style="margin-top:8px">Traer mi progreso de la web</button><button class="btn ghost" id="obPaste" style="margin-top:8px">Pegar una copia de mi progreso</button>` : ''}${s > 0 ? `<button class="btn ghost" id="obBack" style="margin-top:8px">Atrás</button>` : ''}</div></div></main>`;
   app.querySelectorAll('[data-goal]').forEach(b => b.onclick = () => { ob.goal = b.dataset.goal; renderOnboarding(); });
   app.querySelectorAll('[data-level]').forEach(b => b.onclick = () => { ob.level = b.dataset.level; renderOnboarding(); });
   app.querySelectorAll('[data-daily]').forEach(b => b.onclick = () => { ob.daily = +b.dataset.daily; renderOnboarding(); });
   app.querySelectorAll('[data-int]').forEach(b => b.onclick = () => { const i = b.dataset.int; ob.interests = ob.interests.includes(i) ? ob.interests.filter(x => x !== i) : [...ob.interests, i]; b.setAttribute('aria-pressed', ob.interests.includes(i)); });
   app.querySelectorAll('[data-tutor]').forEach(b => b.onclick = () => { ob.tutor = b.dataset.tutor; renderOnboarding(); const prev = st.tutor; st.tutor = ob.tutor; speak('Hallo! Ich bin ' + TUTORS[ob.tutor].name + '.', true); st.tutor = prev; });
+  const op = $('#obPaste'); if (op) op.onclick = pasteBackup;
   const ow = $('#obWeb'); if (ow) ow.onclick = () => native.browse(WEB_URL + '#exportar');
   $('#obNext').onclick = () => {
     if (s < 5) { ob.step++; renderOnboarding(); return; }
